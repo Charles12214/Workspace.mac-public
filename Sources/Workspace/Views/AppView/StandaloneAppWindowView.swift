@@ -9,6 +9,7 @@ public struct StandaloneAppWindowView: View {
     public let userEmail: String
     public let customUrl: URL?
     
+    @ObservedObject private var appState = AppState.shared
     @State private var webView: WKWebView? = nil
     @State private var canGoBack: Bool = false
     @State private var canGoForward: Bool = false
@@ -29,7 +30,8 @@ public struct StandaloneAppWindowView: View {
     }
     
     public var body: some View {
-        VStack(spacing: 0) {
+        ZStack {
+            VStack(spacing: 0) {
             // MARK: - Top Bar (Simplified Browser Tab header)
             HStack(spacing: 12) {
                 // Space for macOS native traffic lights
@@ -107,22 +109,8 @@ public struct StandaloneAppWindowView: View {
                 
                 Spacer()
                 
-                // App Icon & Title centered (Dynamically updates when navigating)
-                HStack(spacing: 8) {
-                    GoogleAppIconView(appId: displayApp.id, size: 16)
-                        .id("icon_\(displayApp.id)")
-                    
-                    Text(pageTitle.isEmpty ? displayApp.name : pageTitle)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .id("title_\(displayApp.id)")
-                }
-                .animation(.easeInOut(duration: 0.2), value: displayApp.id)
-                .frame(maxWidth: 320)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(Color.primary.opacity(0.04)))
+                // Mini Music Player in Center (Shown when music is playing)
+                TopBarMiniMusicPlayerView()
                 
                 Spacer()
                 
@@ -161,8 +149,15 @@ public struct StandaloneAppWindowView: View {
                 DownloadHUDView()
                     .zIndex(1000)
             }
+            }
+            .frame(minWidth: 700, minHeight: 500)
+
+            if appState.isAppLocked {
+                AppLockOverlayView(state: appState, autoPrompt: false)
+                    .zIndex(2000)
+                    .transition(.opacity)
+            }
         }
-        .frame(minWidth: 700, minHeight: 500)
     }
     
     private func zoomIn() {

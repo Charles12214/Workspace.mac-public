@@ -88,8 +88,14 @@ public final class OfflineCacheService: NSObject, WKNavigationDelegate {
     }
     
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let loadedUrl = webView.url
+        let isDocsHost = (loadedUrl?.host?.lowercased().contains("docs.google.com") == true)
+        if let url = loadedUrl, !OfflineManager.shared.isOffline, isDocsHost {
+            OfflineHTMLCacheService.shared.saveFromWebView(webView, url: url)
+        }
+        let dwellDelay: TimeInterval = isDocsHost ? 2.5 : 1.0
         // Pre-warm next app in queue
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + dwellDelay) { [weak self] in
             guard let self = self else { return }
             self.loadNextUrl(with: webView.configuration)
         }

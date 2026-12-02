@@ -24,15 +24,19 @@ With version **V1.3.0**, Workspace.mac is **100% open-source**. When a desktop a
 ## ✨ Features at a Glance
 
 - **18 Unified Workspace Apps**: Docs, Sheets, Slides, Drive, Gmail, Calendar, Meet, Chat, Keep, NotebookLM, Forms, Sites, Contacts, Tasks, Classroom, Cloud, Admin, and Gemini.
-- **OfflineSuite.mac (True Offline Google Docs & Slides + In-Place Sync)**:
-  - Native Swift WebKit extension bridge enabling real offline Google Docs and Google Slides editing inside your local IndexedDB store (active in **V1.3.1**; Google Sheets offline compatibility arrives in **V1.3.2**).
+- **OfflineSuite.mac (True Offline Google Docs, Sheets & Slides + In-Place Sync)**:
+  - Native Swift WebKit extension bridge enabling real offline Google Docs, Google Sheets, and Google Slides editing inside your local IndexedDB store (completed in **V1.3.2**).
   - Seamlessly reconnects and syncs local offline edits straight back to Google Drive without interrupting or redirecting your open document.
 - **Dynamic Weather Atmosphere (Home Background)**:
-  - Optional weather-reactive `Canvas` sky backdrop on the Home screen: warm top-right yellow glow on clear skies, drifting mist/clouds for fog, falling droplets for rain & thunderstorms, falling flurries for snow, and fading dendritic frost crystals in freezing conditions.
+  - Optional weather-reactive `Canvas` sky backdrop on the Home screen: time-aware Day/Night solar and lunar gradients, drifting mist/clouds for fog, falling droplets for rain & thunderstorms, falling flurries for snow, and fading dendritic frost crystals in freezing conditions.
 - **Ambient Weather & Local Time Dashboard**:
-  - Live clock and weather readout in the top bar and Home dashboard.
+  - Live quick-glance weather pill in the top bar (configurable to display local Time or Date) and Home dashboard.
   - Store and switch between up to 5 encrypted weather locations, with an hourly forecast popover.
   - 100% private, default-off, and battery-friendly.
+- **Top-Bar Mini Music Player**:
+  - Compact frosted now-playing pill in the center of the top bar for Apple Music and Spotify with Previous, Play/Pause, Next controls, and quick access to Playback.mac.
+- **OG Keybinds**:
+  - Optional toggle in Settings for classic macOS Workspace keyboard shortcuts alongside standard web shortcuts.
 - **Multi-App Tiling & "Groups" (Up to 4 Apps)**:
   - Drag and drop apps from the sidebar onto split-screen drop zones (2, 3, or 4 panes).
   - Save multi-window layouts as **Groups** directly onto your Home dashboard.
@@ -51,7 +55,7 @@ With version **V1.3.0**, Workspace.mac is **100% open-source**. When a desktop a
 - **True macOS Appearance**: Real-time automatic Light/Dark mode detection matching your Mac's system appearance.
 - **Local Workspace Profile**: Personalized First/Last/Nickname greeting engine with animated letter-by-letter blur transitions, custom avatar photos, and multi-account switcher (up to 5 isolated accounts).
 - **Authentic Google Sign-In**: Powered by Apple's sandboxed WebKit container. Passwords, 2FA, and sessions are processed directly by Google. Logging in once keeps you signed in across all apps.
-- **Biometric Security**: Built-in Touch ID and Apple Secure Enclave passkey protection.
+- **Touch ID App Lock & Unlock**: Optional macOS Touch ID (with Mac password fallback) protection on app launch, Mac sleep/screen lock, or `⌃⌘L`. *(Google web sign-in inside WebKit uses Google password/2FA due to macOS WebAuthn domain restrictions.)*
 
 ---
 

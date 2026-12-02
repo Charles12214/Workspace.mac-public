@@ -384,6 +384,23 @@ public enum WeatherAtmosphereMode: String, CaseIterable, Identifiable, Codable, 
     }
 }
 
+// MARK: - Dynamic Home Screen Weather Day/Night Mode
+public enum WeatherTimeOfDayMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case auto = "Auto (7 PM)"
+    case day = "Day"
+    case night = "Night"
+
+    public var id: String { rawValue }
+
+    public var iconName: String {
+        switch self {
+        case .auto: return "clock.fill"
+        case .day: return "sun.max.fill"
+        case .night: return "moon.stars.fill"
+        }
+    }
+}
+
 // MARK: - Color Hex Extension
 extension Color {
     public init(hex: String) {

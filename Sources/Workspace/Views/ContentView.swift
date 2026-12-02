@@ -67,6 +67,13 @@ public struct ContentView: View {
                     .zIndex(1100)
                     .transition(.opacity)
             }
+            
+            // Touch ID Privacy Lock Overlay
+            if state.isAppLocked {
+                AppLockOverlayView(state: state, autoPrompt: true)
+                    .zIndex(2000)
+                    .transition(.opacity)
+            }
         }
         .preferredColorScheme(state.effectiveColorScheme)
         .sheet(isPresented: $state.showingSettings) {

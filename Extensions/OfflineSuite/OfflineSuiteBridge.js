@@ -19,18 +19,42 @@
 (function() {
   'use strict';
 
+  const OFFLINE_SUITE_CONFIG = {
+    BRIDGE_VERSION: '1.3.2-resilient',
+    EXT_ID: 'ghbmnnjooekpmoecnnnilnnbdlolhkhi',
+    EXT_VERSION: '1.111.1',
+    FEATURES_VERSION: 2,
+    MANIFEST_VERSION: 3,
+    PERMISSIONS: ['alarms', 'clipboardRead', 'clipboardWrite', 'storage', 'unlimitedStorage', 'offscreen'],
+    CHROME_MAJOR: '131',
+    CHROME_FULL: '131.0.6778.86',
+    CHROME_UA: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    SAFARI_WORKER_UA: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15',
+    AUTH_HOSTS: ['accounts.google.', 'accounts.youtube.', 'myaccount.google.', 'gds.google.'],
+    AUTH_PATHS: ['/ServiceLogin', '/AccountChooser', '/AddSession', '/CheckCookie', '/SetSID', '/SetOSID', '/v3/signin', '/signin/', '/accounts/Set'],
+    IFRAME_PATTERNS: ['iframeapi', '/offline', 'extensionframe', 'offline_iframe'],
+    IFRAME_EXCLUDE_PATTERNS: ['taskiframe'],
+    SYNC_TASK_WORKER_PATTERNS: ['/offline/synctaskworker.js'],
+    SCRIPT_BYPASS_PATTERNS: ['page_embed_script.js', 'chrome-extension://'],
+    IDB: { dbName: 'GoogleDocs', minVersion: 6, usersStore: 'Users' },
+    ITEM_SYNC_DEFAULTS: { lastSyncSuccess: true, hasUndeliverableChanges: false },
+    KNOWN_REQUEST_TYPES: [1, 2, 3, 4, 5, 6, 10, 12],
+    SHEETS_ASSET_CACHE: 'offlineSuite-sheets-assets-v1',
+    SHEETS_ASSET_PATTERNS: ['/_/spreadsheets/_/js/', '/spreadsheets/j2clritzapp/', '/static/spreadsheets2/client/'],
+    MAX_SHEETS_PRECACHE_URLS: 24,
+    MAX_RETAINED_PORTS: 128,
+    MAX_TRACKED_DOCS: 100
+  };
+
   // Bail out before touching globals on Google authentication origins/frames:
   // spoofing Chrome properties or wrapping DOM/XHR APIs inside WKWebView triggers
   // Chromium BotGuard challenges that fail in JavaScriptCore ("browser may not be secure").
   function isGoogleAuthContext() {
-    const authHosts = ['accounts.google.', 'accounts.youtube.', 'myaccount.google.', 'gds.google.'];
-    const authPaths = ['/ServiceLogin', '/AccountChooser', '/AddSession', '/CheckCookie', '/SetSID', '/SetOSID', '/v3/signin', '/signin/', '/accounts/Set'];
-
     function matchesAuth(host, path) {
       const h = String(host || '').toLowerCase();
       const p = String(path || '');
-      if (authHosts.some(prefix => h.includes(prefix))) return true;
-      return authPaths.some(seg => p.includes(seg));
+      if (OFFLINE_SUITE_CONFIG.AUTH_HOSTS.some(prefix => h.includes(prefix))) return true;
+      return OFFLINE_SUITE_CONFIG.AUTH_PATHS.some(seg => p.includes(seg));
     }
 
     try {
@@ -57,12 +81,75 @@
   if (window.__offlineSuiteLoaded) return;
   window.__offlineSuiteLoaded = true;
 
-  const EXT_ID = 'ghbmnnjooekpmoecnnnilnnbdlolhkhi';
-  const EXT_VERSION = '1.111.1';
+  const EXT_ID = OFFLINE_SUITE_CONFIG.EXT_ID;
+  const EXT_VERSION = OFFLINE_SUITE_CONFIG.EXT_VERSION;
+
+  const health = window.__offlineSuiteHealth = {
+    bridgeVersion: OFFLINE_SUITE_CONFIG.BRIDGE_VERSION,
+    extensionVersion: EXT_VERSION,
+    isTopFrame: window === window.top,
+    startedAt: Date.now(),
+    sectionsOk: [],
+    sectionsFailed: [],
+    handshakesCompleted: 0,
+    portMessagesHandled: 0,
+    unknownRequestTypes: [],
+    idbSeeded: false
+  };
 
   // Anchor ports and channels globally so JavaScriptCore GC never collects live RPC ports.
   window.__offlineSuitePorts = window.__offlineSuitePorts || [];
   window.__offlineSuiteChannels = window.__offlineSuiteChannels || [];
+
+  function retainPort() {
+    for (let i = 0; i < arguments.length; i++) {
+      const p = arguments[i];
+      if (!p) continue;
+      if (window.__offlineSuitePorts.indexOf(p) === -1) {
+        window.__offlineSuitePorts.push(p);
+      }
+    }
+    while (window.__offlineSuitePorts.length > OFFLINE_SUITE_CONFIG.MAX_RETAINED_PORTS) {
+      window.__offlineSuitePorts.shift();
+    }
+  }
+
+  function retainChannel(chan) {
+    if (!chan) return;
+    if (window.__offlineSuiteChannels.indexOf(chan) === -1) {
+      window.__offlineSuiteChannels.push(chan);
+    }
+    while (window.__offlineSuiteChannels.length > OFFLINE_SUITE_CONFIG.MAX_RETAINED_PORTS) {
+      window.__offlineSuiteChannels.shift();
+    }
+  }
+
+  function matchesUrlPattern(val, patterns) {
+    const str = String(val || '').toLowerCase();
+    for (let i = 0; i < patterns.length; i++) {
+      if (str.includes(patterns[i])) return true;
+    }
+    return false;
+  }
+
+  function normalizeSameOriginUrl(url) {
+    if (!url || typeof url !== 'string') return '';
+    try {
+      const resolved = new URL(url, window.location.origin);
+      if (resolved.origin !== window.location.origin) return '';
+      return resolved.href;
+    } catch(e) {
+      return '';
+    }
+  }
+
+  function isSheetsStaticAssetUrl(url) {
+    const normalized = normalizeSameOriginUrl(url);
+    if (!normalized) return false;
+    return matchesUrlPattern(normalized, OFFLINE_SUITE_CONFIG.SHEETS_ASSET_PATTERNS);
+  }
+
+  const nativeOrigFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
 
   // ─── DEBUG LOGGING ────────────────────────────────────────────────────
   // The real Chrome extension does NOT fake network traffic: /save, /bind and
@@ -72,6 +159,17 @@
   const DEBUG = false;
   function dbg(...args) { if (DEBUG) console.log('[OfflineSuite]', ...args); }
   function dbgWarn(...args) { if (DEBUG) console.warn('[OfflineSuite]', ...args); }
+
+  function runSection(name, fn) {
+    try {
+      fn();
+      health.sectionsOk.push(name);
+    } catch(err) {
+      health.sectionsFailed.push(name);
+      dbgWarn('Section failed (' + name + '):', err);
+    }
+  }
+
   dbg('Bridge loading at', window.location.href, 'isTopFrame:', window === window.top);
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -102,55 +200,6 @@
     } catch(e) {}
   }
 
-  const CHROME_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-  spoofNavigatorProperty('userAgent', CHROME_UA);
-  spoofNavigatorProperty('appVersion', '5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
-  spoofNavigatorProperty('vendor', 'Google Inc.');
-  spoofNavigatorProperty('vendorSub', '');
-  spoofNavigatorProperty('productSub', '20030107');
-
-  try {
-    if (!navigator.userAgentData) {
-      const uaData = {
-        brands: [
-          { brand: 'Google Chrome', version: '131' },
-          { brand: 'Chromium', version: '131' },
-          { brand: 'Not_A Brand', version: '24' }
-        ],
-        mobile: false,
-        platform: 'macOS',
-        getHighEntropyValues: function(hints) {
-          return Promise.resolve({
-            architecture: 'arm',
-            bitness: '64',
-            brands: [
-              { brand: 'Google Chrome', version: '131' },
-              { brand: 'Chromium', version: '131' },
-              { brand: 'Not_A Brand', version: '24' }
-            ],
-            fullVersionList: [
-              { brand: 'Google Chrome', version: '131.0.6778.86' },
-              { brand: 'Chromium', version: '131.0.6778.86' },
-              { brand: 'Not_A Brand', version: '24.0.0.0' }
-            ],
-            mobile: false,
-            model: '',
-            platform: 'macOS',
-            platformVersion: '15.0.0',
-            uaFullVersion: '131.0.6778.86'
-          });
-        },
-        toJSON: function() {
-          return { brands: this.brands, mobile: this.mobile, platform: this.platform };
-        }
-      };
-      Object.defineProperty(navigator, 'userAgentData', {
-        get: () => uaData,
-        configurable: true
-      });
-    }
-  } catch(e) {}
-
   const defineImmutable = (target, prop, value) => {
     try {
       Object.defineProperty(target, prop, {
@@ -164,14 +213,61 @@
     }
   };
 
-  defineImmutable(window, '_docs_chrome_extension_exists', true);
-  defineImmutable(window, '_docs_chrome_extension_features_version', 2);
-  defineImmutable(window, '_docs_chrome_extension_permissions', [
-    'alarms', 'clipboardRead', 'clipboardWrite',
-    'storage', 'unlimitedStorage', 'offscreen'
-  ]);
-  defineImmutable(window, '_docs_chrome_extension_manifest_version', 3);
-  defineImmutable(window, '_docs_chrome_extension_version', EXT_VERSION);
+  runSection('chromeSpoof', function() {
+    spoofNavigatorProperty('userAgent', OFFLINE_SUITE_CONFIG.CHROME_UA);
+    spoofNavigatorProperty('appVersion', '5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + OFFLINE_SUITE_CONFIG.CHROME_MAJOR + '.0.0.0 Safari/537.36');
+    spoofNavigatorProperty('vendor', 'Google Inc.');
+    spoofNavigatorProperty('vendorSub', '');
+    spoofNavigatorProperty('productSub', '20030107');
+
+    try {
+      if (!navigator.userAgentData) {
+        const uaData = {
+          brands: [
+            { brand: 'Google Chrome', version: OFFLINE_SUITE_CONFIG.CHROME_MAJOR },
+            { brand: 'Chromium', version: OFFLINE_SUITE_CONFIG.CHROME_MAJOR },
+            { brand: 'Not_A Brand', version: '24' }
+          ],
+          mobile: false,
+          platform: 'macOS',
+          getHighEntropyValues: function(hints) {
+            return Promise.resolve({
+              architecture: 'arm',
+              bitness: '64',
+              brands: [
+                { brand: 'Google Chrome', version: OFFLINE_SUITE_CONFIG.CHROME_MAJOR },
+                { brand: 'Chromium', version: OFFLINE_SUITE_CONFIG.CHROME_MAJOR },
+                { brand: 'Not_A Brand', version: '24' }
+              ],
+              fullVersionList: [
+                { brand: 'Google Chrome', version: OFFLINE_SUITE_CONFIG.CHROME_FULL },
+                { brand: 'Chromium', version: OFFLINE_SUITE_CONFIG.CHROME_FULL },
+                { brand: 'Not_A Brand', version: '24.0.0.0' }
+              ],
+              mobile: false,
+              model: '',
+              platform: 'macOS',
+              platformVersion: '15.0.0',
+              uaFullVersion: OFFLINE_SUITE_CONFIG.CHROME_FULL
+            });
+          },
+          toJSON: function() {
+            return { brands: this.brands, mobile: this.mobile, platform: this.platform };
+          }
+        };
+        Object.defineProperty(navigator, 'userAgentData', {
+          get: () => uaData,
+          configurable: true
+        });
+      }
+    } catch(e) {}
+
+    defineImmutable(window, '_docs_chrome_extension_exists', true);
+    defineImmutable(window, '_docs_chrome_extension_features_version', OFFLINE_SUITE_CONFIG.FEATURES_VERSION);
+    defineImmutable(window, '_docs_chrome_extension_permissions', OFFLINE_SUITE_CONFIG.PERMISSIONS.slice());
+    defineImmutable(window, '_docs_chrome_extension_manifest_version', OFFLINE_SUITE_CONFIG.MANIFEST_VERSION);
+    defineImmutable(window, '_docs_chrome_extension_version', EXT_VERSION);
+  });
 
   // ═══════════════════════════════════════════════════════════════════════════
   // SECTION 2: Offline Flag Store & GoogleDocs User Record Helper
@@ -423,12 +519,13 @@
   // UDb (Bit 16 + Bit 32) and switches commands to IndexedDB offline storage.
   // ═══════════════════════════════════════════════════════════════════════════
 
-  try {
+  runSection('indexedDBSeeding', function() {
+    const idbCfg = OFFLINE_SUITE_CONFIG.IDB;
     const origIDBOpen = typeof IDBFactory !== 'undefined' && IDBFactory.prototype && IDBFactory.prototype.open;
 
     function seedUsersStoreOnDB(db, done) {
       try {
-        if (!db || !db.objectStoreNames || !db.objectStoreNames.contains('Users')) {
+        if (!db || !db.objectStoreNames || !db.objectStoreNames.contains(idbCfg.usersStore)) {
           if (done) done();
           return;
         }
@@ -437,8 +534,8 @@
           if (done) done();
           return;
         }
-        const tx = db.transaction(['Users'], 'readwrite');
-        const store = tx.objectStore('Users');
+        const tx = db.transaction([idbCfg.usersStore], 'readwrite');
+        const store = tx.objectStore(idbCfg.usersStore);
         const allReq = store.getAll();
         allReq.onsuccess = function() {
           try {
@@ -446,10 +543,15 @@
             if (rows.length === 0) {
               store.put(record);
               dbg('Seeded GoogleDocs IndexedDB Users record:', record.id);
-            } else if (rows.length === 1 && rows[0] && rows[0].id !== record.id) {
-              store.clear();
-              store.put(record);
-              dbg('Updated GoogleDocs IndexedDB Users record:', record.id);
+            } else if (rows.length === 1 && rows[0]) {
+              if (rows[0].id !== record.id) {
+                store.clear();
+                store.put(record);
+                dbg('Updated GoogleDocs IndexedDB Users record:', record.id);
+              } else if (!rows[0].fastTrack || !Array.isArray(rows[0].optInReasons) || (!rows[0].emailAddress && record.emailAddress)) {
+                store.put(Object.assign({}, rows[0], record));
+                dbg('Merged GoogleDocs IndexedDB Users record:', record.id);
+              }
             }
           } catch(e) {}
         };
@@ -457,6 +559,7 @@
         const finish = function() {
           if (finished) return;
           finished = true;
+          health.idbSeeded = true;
           if (done) done();
         };
         tx.oncomplete = finish;
@@ -474,10 +577,10 @@
         idb.databases().then(function(list) {
           if (!Array.isArray(list)) return;
           const exists = list.some(function(d) {
-            return d && d.name === 'GoogleDocs' && d.version >= 6;
+            return d && d.name === idbCfg.dbName && d.version >= idbCfg.minVersion;
           });
           if (!exists) return;
-          const openReq = origIDBOpen.call(idb, 'GoogleDocs');
+          const openReq = origIDBOpen.call(idb, idbCfg.dbName);
           openReq.addEventListener('success', function() {
             const db = openReq.result;
             if (!db) return;
@@ -495,7 +598,7 @@
     if (origIDBOpen) {
       IDBFactory.prototype.open = function(name) {
         const openReq = origIDBOpen.apply(this, arguments);
-        if (name === 'GoogleDocs' && openReq) {
+        if (name === idbCfg.dbName && openReq) {
           let userOnSuccess = null;
           let interceptInstalled = false;
           try {
@@ -534,7 +637,7 @@
         const db = storeTx && storeTx.db;
         const queryKey = arguments[0];
         const req = origStoreGet.apply(this, arguments);
-        if (storeName === 'Users' && req) {
+        if (storeName === idbCfg.usersStore && req) {
           let userOnSuccess = null;
           let interceptInstalled = false;
           try {
@@ -575,7 +678,10 @@
     }
 
     seedGoogleDocsIndexedDB();
-  } catch(e) {}
+    document.addEventListener('DOMContentLoaded', function() {
+      if (!health.idbSeeded) seedGoogleDocsIndexedDB();
+    }, { once: true });
+  });
 
   // ═══════════════════════════════════════════════════════════════════════════
   // SECTION 3: navigator.onLine & Beacon Override
@@ -727,15 +833,48 @@
            u.includes('signaler-pa');
   }
 
-  // Intercept fetch ONLY when offline
-  try {
-    const origFetch = window.fetch;
+  // Intercept fetch for Sheets static asset caching + optional MOCK_NETWORK mode
+  runSection('fetchInterceptor', function() {
+    if (!nativeOrigFetch) return;
+    const origFetch = nativeOrigFetch;
     window.fetch = async function(resource, init) {
-      // Fast path: if network is online, always use native fetch!
-      if (!MOCK_NETWORK || !window.__offlineSuiteNetworkOffline) {
-        return await origFetch.apply(this, arguments);
-      }
       const url = typeof resource === 'string' ? resource : (resource && resource.url) || '';
+      const method = ((init && init.method) || (resource && typeof resource === 'object' && resource.method) || 'GET').toUpperCase();
+
+      if (method === 'GET' && typeof caches !== 'undefined' && isSheetsStaticAssetUrl(url)) {
+        const normalizedUrl = normalizeSameOriginUrl(url);
+        if (normalizedUrl && window.__offlineSuiteNetworkOffline === true) {
+          try {
+            const cached = await caches.match(normalizedUrl);
+            if (cached) return cached;
+          } catch(e) {}
+        }
+        try {
+          const resp = await origFetch.apply(window, arguments);
+          if (resp && resp.ok && resp.type !== 'opaque' && normalizedUrl) {
+            try {
+              const copy = resp.clone();
+              caches.open(OFFLINE_SUITE_CONFIG.SHEETS_ASSET_CACHE).then(function(cache) {
+                return cache.put(normalizedUrl, copy);
+              }).catch(function() {});
+            } catch(e) {}
+          }
+          return resp;
+        } catch(err) {
+          if (normalizedUrl) {
+            try {
+              const cached = await caches.match(normalizedUrl);
+              if (cached) return cached;
+            } catch(e) {}
+          }
+          throw err;
+        }
+      }
+
+      // Fast path: if network is online (or MOCK_NETWORK disabled), always use native fetch
+      if (!MOCK_NETWORK || !window.__offlineSuiteNetworkOffline) {
+        return await origFetch.apply(window, arguments);
+      }
       const body = init ? init.body : null;
       if (isOfflineInterceptUrl(url)) {
         if (url.includes('netcheck') || url.includes('cleardot')) {
@@ -749,9 +888,370 @@
           headers: { 'Content-Type': 'application/json' }
         });
       }
-      return await origFetch.apply(this, arguments);
+      return await origFetch.apply(window, arguments);
     };
-  } catch(e) {}
+  });
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // SECTION 4B: SyncTaskWorker Bootstrap Shim
+  // Google Sheets relies on /offline/synctaskworker.js (Web Worker, where
+  // WKUserScript is not injected) to populate GoogleDocs IDB & enable offline
+  // editing. Wrap ONLY matching sync worker URLs with a same-origin Blob
+  // bootstrap that spoofs Chrome navigator/flags, provides missing Worker
+  // globals (`window.isSecureContext`, `locks`, `storage.estimate`), and imports
+  // the real worker script.
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  function buildSyncWorkerPrelude(absUrl) {
+    const safariWorkerAppVer = '5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15';
+    const workerFlags = {
+      'docs-offline-edose': true,
+      'docs-offline-optin': true,
+      'docs-offline-eeooip': true,
+      'docs-sw-ersw': true,
+      'ritz-offline-enabled': true
+    };
+    return [
+      '(function() {',
+      '  var ABS_URL = ' + JSON.stringify(absUrl) + ';',
+      '  var parsedAbs = new URL(ABS_URL);',
+      '  var BASE_ORIGIN = parsedAbs.origin;',
+      '  function defineRO(obj, prop, getter) {',
+      '    try {',
+      '      Object.defineProperty(obj, prop, { get: getter, set: function() {}, configurable: true, enumerable: true });',
+      '    } catch(e) {}',
+      '  }',
+      '  function spoofNav(prop, val) {',
+      '    var g = typeof val === "function" ? val : function() { return val; };',
+      '    try { if (typeof WorkerNavigator !== "undefined" && WorkerNavigator.prototype) defineRO(WorkerNavigator.prototype, prop, g); } catch(e) {}',
+      '    try { if (typeof self.navigator !== "undefined") defineRO(self.navigator, prop, g); } catch(e) {}',
+      '  }',
+      '  spoofNav("userAgent", ' + JSON.stringify(OFFLINE_SUITE_CONFIG.SAFARI_WORKER_UA) + ');',
+      '  spoofNav("appVersion", ' + JSON.stringify(safariWorkerAppVer) + ');',
+      '  spoofNav("vendor", "Apple Computer, Inc.");',
+      '  spoofNav("vendorSub", "");',
+      '  spoofNav("productSub", "20030107");',
+      '  try {',
+      '    if (!self.isSecureContext) defineRO(self, "isSecureContext", function() { return true; });',
+      '  } catch(e) {}',
+      '  try {',
+      '    if (self.navigator) {',
+      '      if (!self.navigator.storage || typeof self.navigator.storage.estimate !== "function") {',
+      '        var origStorage = self.navigator.storage || {};',
+      '        var polyStorage = Object.assign({}, origStorage, {',
+      '          estimate: function() { return Promise.resolve({ usage: 0, quota: 10737418240 }); },',
+      '          persisted: origStorage.persisted ? origStorage.persisted.bind(origStorage) : function() { return Promise.resolve(true); },',
+      '          persist: origStorage.persist ? origStorage.persist.bind(origStorage) : function() { return Promise.resolve(true); },',
+      '          getDirectory: origStorage.getDirectory ? origStorage.getDirectory.bind(origStorage) : undefined',
+      '        });',
+      '        defineRO(self.navigator, "storage", function() { return polyStorage; });',
+      '      }',
+      '      if (typeof self.FileSystemWritableFileStream === "undefined" || (typeof FileSystemFileHandle !== "undefined" && (!FileSystemFileHandle.prototype || typeof FileSystemFileHandle.prototype.createWritable !== "function"))) {',
+      '        if (typeof self.FileSystemWritableFileStream === "undefined") {',
+      '          self.FileSystemWritableFileStream = function FileSystemWritableFileStream() {};',
+      '        }',
+      '        if (typeof FileSystemFileHandle !== "undefined" && FileSystemFileHandle.prototype && typeof FileSystemFileHandle.prototype.createWritable !== "function" && typeof FileSystemFileHandle.prototype.createSyncAccessHandle === "function") {',
+      '          FileSystemFileHandle.prototype.createWritable = function() {',
+      '            var handle = this;',
+      '            return handle.createSyncAccessHandle().then(function(syncHandle) {',
+      '              var chunks = [];',
+      '              var closed = false;',
+      '              function toUint8(rawData) {',
+      '                var payload = (rawData && typeof rawData === "object" && rawData.type === "write" && "data" in rawData) ? rawData.data : rawData;',
+      '                if (payload == null) return Promise.resolve(new Uint8Array(0));',
+      '                if (typeof payload === "string") return Promise.resolve(new TextEncoder().encode(payload));',
+      '                if (payload instanceof ArrayBuffer) return Promise.resolve(new Uint8Array(payload));',
+      '                if (ArrayBuffer.isView(payload)) return Promise.resolve(new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength));',
+      '                if (typeof Blob !== "undefined" && payload instanceof Blob) {',
+      '                  return payload.arrayBuffer().then(function(ab) { return new Uint8Array(ab); });',
+      '                }',
+      '                return Promise.resolve(new TextEncoder().encode(String(payload)));',
+      '              }',
+      '              return {',
+      '                write: function(data) {',
+      '                  if (closed) return Promise.reject(new Error("Stream closed"));',
+      '                  return toUint8(data).then(function(u8) { chunks.push(u8); });',
+      '                },',
+      '                close: function() {',
+      '                  if (closed) return Promise.resolve();',
+      '                  closed = true;',
+      '                  try {',
+      '                    var total = 0;',
+      '                    for (var i = 0; i < chunks.length; i++) total += chunks[i].byteLength;',
+      '                    var merged = new Uint8Array(total);',
+      '                    var offset = 0;',
+      '                    for (var j = 0; j < chunks.length; j++) {',
+      '                      merged.set(chunks[j], offset);',
+      '                      offset += chunks[j].byteLength;',
+      '                    }',
+      '                    if (typeof syncHandle.truncate === "function") syncHandle.truncate(0);',
+      '                    if (merged.byteLength > 0) syncHandle.write(merged, { at: 0 });',
+      '                    if (typeof syncHandle.flush === "function") syncHandle.flush();',
+      '                    syncHandle.close();',
+      '                    return Promise.resolve();',
+      '                  } catch(err) {',
+      '                    try { syncHandle.close(); } catch(e2) {}',
+      '                    return Promise.reject(err);',
+      '                  }',
+      '                },',
+      '                abort: function() {',
+      '                  if (closed) return Promise.resolve();',
+      '                  closed = true;',
+      '                  try { syncHandle.close(); } catch(e) {}',
+      '                  return Promise.resolve();',
+      '                }',
+      '              };',
+      '            });',
+      '          };',
+      '        }',
+      '      }',
+      '      if (!self.navigator.locks || typeof self.navigator.locks.request !== "function") {',
+      '        var polyLocks = {',
+      '          request: function(name, optionsOrCb, maybeCb) {',
+      '            var cb = typeof optionsOrCb === "function" ? optionsOrCb : maybeCb;',
+      '            if (typeof cb !== "function") return Promise.resolve();',
+      '            try { return Promise.resolve(cb({ name: String(name || ""), mode: "exclusive" })); } catch(err) { return Promise.reject(err); }',
+      '          },',
+      '          query: function() { return Promise.resolve({ held: [], pending: [] }); }',
+      '        };',
+      '        defineRO(self.navigator, "locks", function() { return polyLocks; });',
+      '      }',
+      '    }',
+      '  } catch(e) {}',
+      '  defineRO(self, "_docs_chrome_extension_exists", function() { return true; });',
+      '  defineRO(self, "_docs_chrome_extension_version", function() { return ' + JSON.stringify(EXT_VERSION) + '; });',
+      '  defineRO(self, "_docs_chrome_extension_features_version", function() { return ' + JSON.stringify(OFFLINE_SUITE_CONFIG.FEATURES_VERSION) + '; });',
+      '  defineRO(self, "_docs_chrome_extension_manifest_version", function() { return ' + JSON.stringify(OFFLINE_SUITE_CONFIG.MANIFEST_VERSION) + '; });',
+      '  var WORKER_OFFLINE_FLAGS = ' + JSON.stringify(workerFlags) + ';',
+      '  var _mergedWorkerFlags = Object.assign({}, WORKER_OFFLINE_FLAGS);',
+      '  try {',
+      '    Object.defineProperty(self, "_docs_flag_initialData", {',
+      '      get: function() { return _mergedWorkerFlags; },',
+      '      set: function(v) { _mergedWorkerFlags = Object.assign({}, (v && typeof v === "object") ? v : {}, WORKER_OFFLINE_FLAGS); },',
+      '      configurable: true,',
+      '      enumerable: true',
+      '    });',
+      '  } catch(e) {}',
+      '  var fakeLocation = {',
+      '    href: parsedAbs.href,',
+      '    origin: parsedAbs.origin,',
+      '    protocol: parsedAbs.protocol,',
+      '    host: parsedAbs.host,',
+      '    hostname: parsedAbs.hostname,',
+      '    port: parsedAbs.port,',
+      '    pathname: parsedAbs.pathname,',
+      '    search: parsedAbs.search,',
+      '    hash: parsedAbs.hash,',
+      '    toString: function() { return parsedAbs.href; }',
+      '  };',
+      '  function resolveWorkerUrl(u) {',
+      '    if (typeof u !== "string" || !u) return u;',
+      '    if (u.indexOf("blob:") === 0) {',
+      '      var isExactBlobUuid = /^blob:https?:\\/\\/[^\\/]+\\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(u);',
+      '      if (!isExactBlobUuid) {',
+      '        var stripped = u.slice(5);',
+      '        try { return new URL(stripped, ABS_URL).href; } catch(e) { return stripped; }',
+      '      }',
+      '      return u;',
+      '    }',
+      '    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u) && u.indexOf("http") !== 0) return u;',
+      '    try { return new URL(u, ABS_URL).href; } catch(e) { return u; }',
+      '  }',
+      '  if (typeof self.fetch === "function") {',
+      '    var nativeWorkerFetch = self.fetch.bind(self);',
+      '    self.fetch = function(resource, init) {',
+      '      if (typeof resource === "string") {',
+      '        return nativeWorkerFetch(resolveWorkerUrl(resource), init);',
+      '      }',
+      '      return nativeWorkerFetch(resource, init);',
+      '    };',
+      '  }',
+      '  if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {',
+      '    var origXhrOpen = XMLHttpRequest.prototype.open;',
+      '    XMLHttpRequest.prototype.open = function(method, url) {',
+      '      var args = Array.prototype.slice.call(arguments);',
+      '      if (typeof url === "string") args[1] = resolveWorkerUrl(url);',
+      '      return origXhrOpen.apply(this, args);',
+      '    };',
+      '  }',
+      '  var boundFnCache = Object.create(null);',
+      '  function bindWorkerMethod(target, prop, val) {',
+      '    if (typeof val === "function" && typeof prop === "string" && prop.length > 0 && prop[0] >= "a" && prop[0] <= "z") {',
+      '      if (!boundFnCache[prop]) boundFnCache[prop] = val.bind(target);',
+      '      return boundFnCache[prop];',
+      '    }',
+      '    return val;',
+      '  }',
+      '  var windowProxy = self;',
+      '  var proxyGlobal = self;',
+      '  try {',
+      '    if (typeof Proxy !== "undefined") {',
+      '      proxyGlobal = new Proxy(self, {',
+      '        get: function(target, prop) {',
+      '          if (prop === "isSecureContext") return true;',
+      '          if (prop === "location") return fakeLocation;',
+      '          if (prop === "origin") return BASE_ORIGIN;',
+      '          if (prop === "self" || prop === "globalThis") return proxyGlobal;',
+      '          if (prop === "window") return windowProxy;',
+      '          if (prop === "navigator") return self.navigator;',
+      '          if (prop === "_docs_flag_initialData") return _mergedWorkerFlags;',
+      '          if (prop === "_docs_chrome_extension_exists") return true;',
+      '          if (prop === "_docs_chrome_extension_version") return ' + JSON.stringify(EXT_VERSION) + ';',
+      '          if (prop === "_docs_chrome_extension_features_version") return ' + JSON.stringify(OFFLINE_SUITE_CONFIG.FEATURES_VERSION) + ';',
+      '          if (prop === "_docs_chrome_extension_manifest_version") return ' + JSON.stringify(OFFLINE_SUITE_CONFIG.MANIFEST_VERSION) + ';',
+      '          var val = Reflect.get(target, prop, target);',
+      '          return bindWorkerMethod(target, prop, val);',
+      '        },',
+      '        set: function(target, prop, value) {',
+      '          return Reflect.set(target, prop, value, target);',
+      '        },',
+      '        has: function(target, prop) {',
+      '          if (prop === "isSecureContext" || prop === "location" || prop === "origin" || prop === "self" || prop === "globalThis" || prop === "window" || prop === "navigator" || prop === "_docs_flag_initialData" || prop === "_docs_chrome_extension_exists") return true;',
+      '          return prop in target;',
+      '        }',
+      '      });',
+      '      windowProxy = new Proxy(self, {',
+      '        get: function(target, prop) {',
+      '          if (prop === "isSecureContext") return true;',
+      '          if (prop === "location") return fakeLocation;',
+      '          if (prop === "origin") return BASE_ORIGIN;',
+      '          if (prop === "localStorage" || prop === "document") return undefined;',
+      '          if (prop === "navigator") return self.navigator;',
+      '          if (prop === "self" || prop === "globalThis") return proxyGlobal;',
+      '          if (prop === "window") return windowProxy;',
+      '          var val = Reflect.get(target, prop, target);',
+      '          return bindWorkerMethod(target, prop, val);',
+      '        },',
+      '        has: function(target, prop) {',
+      '          if (prop === "isSecureContext" || prop === "location" || prop === "origin" || prop === "localStorage" || prop === "document" || prop === "navigator" || prop === "self" || prop === "globalThis" || prop === "window") return true;',
+      '          return prop in target;',
+      '        }',
+      '      });',
+      '      self.window = windowProxy;',
+      '    }',
+      '  } catch(e) {}',
+      '  var origImportScripts = typeof self.importScripts === "function" ? self.importScripts : null;',
+      '  if (origImportScripts) {',
+      '    self.importScripts = function() {',
+      '      for (var i = 0; i < arguments.length; i++) {',
+      '        var resolvedUrl = resolveWorkerUrl(arguments[i]);',
+      '        if (typeof resolvedUrl === "string" && (resolvedUrl.indexOf("offline_tasks_worker_bin") !== -1 || resolvedUrl.indexOf("/static/offline/client/js/") !== -1)) {',
+      '          var executed = false;',
+      '          try {',
+      '            var xhr = new XMLHttpRequest();',
+      '            xhr.open("GET", resolvedUrl, false);',
+      '            xhr.send(null);',
+      '            if (xhr.status >= 200 && xhr.status < 300 && xhr.responseText) {',
+      '              var runner = new Function("self", "window", "location", "navigator", "globalThis", "importScripts", xhr.responseText + "\\n//# sourceURL=" + resolvedUrl);',
+      '              runner.call(proxyGlobal, proxyGlobal, windowProxy, fakeLocation, self.navigator, proxyGlobal, self.importScripts);',
+      '              executed = true;',
+      '            }',
+      '          } catch(execErr) {',
+      '            try { console.error("[OfflineSuite][Worker] proxyGlobal exec fallback:", execErr); } catch(e) {}',
+      '          }',
+      '          if (!executed) origImportScripts.call(self, resolvedUrl);',
+      '        } else {',
+      '          origImportScripts.call(self, resolvedUrl);',
+      '        }',
+      '      }',
+      '    };',
+      '  }',
+      '  try {',
+      '    if (origImportScripts) {',
+      '      origImportScripts.call(self, ABS_URL);',
+      '    } else {',
+      '      self.importScripts(ABS_URL);',
+      '    }',
+      '  } catch(err) {',
+      '    try { console.error("[OfflineSuite][Worker] boot failed:", err); } catch(e) {}',
+      '    throw err;',
+      '  }',
+      '})();'
+    ].join('\n');
+  }
+
+  runSection('syncTaskWorkerShim', function() {
+    if (typeof window.Worker !== 'function') return;
+    const OrigWorker = window.Worker;
+
+    function postWorkerDebug(eventName, url, message) {
+      try {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.offlineSuite) {
+          window.webkit.messageHandlers.offlineSuite.postMessage({
+            action: 'workerDebug',
+            event: eventName,
+            url: String(url || ''),
+            message: String(message || '')
+          });
+        }
+      } catch(e) {}
+    }
+
+    function summarizeWorkerPayload(data) {
+      try {
+        if (data == null) return String(data);
+        if (typeof data === 'string') return 'str(' + data.length + '):' + data.slice(0, 120);
+        if (Array.isArray(data)) return 'arr(' + data.length + '):' + JSON.stringify(data).slice(0, 300);
+        if (data instanceof ArrayBuffer) return 'ab(' + data.byteLength + ')';
+        if (ArrayBuffer.isView(data)) return 'view(' + data.byteLength + ')';
+        if (typeof data === 'object') {
+          const keys = Object.keys(data).slice(0, 6).join(',');
+          const msg = data.message || data.error || '';
+          return 'obj{' + keys + '}' + (msg ? ' err=' + String(msg).slice(0, 80) : '');
+        }
+        return typeof data;
+      } catch(e) {
+        return 'unreadable';
+      }
+    }
+
+    function WrappedWorker(scriptURL, options) {
+      const rawUrl = typeof scriptURL === 'string' ? scriptURL : String(scriptURL || '');
+      const absUrl = normalizeSameOriginUrl(rawUrl);
+      if (!absUrl || !matchesUrlPattern(absUrl, OFFLINE_SUITE_CONFIG.SYNC_TASK_WORKER_PATTERNS)) {
+        return options !== undefined ? new OrigWorker(scriptURL, options) : new OrigWorker(scriptURL);
+      }
+
+      try {
+        const prelude = buildSyncWorkerPrelude(absUrl);
+        const blob = new Blob([prelude], { type: 'application/javascript' });
+        const blobUrl = URL.createObjectURL(blob);
+        const worker = options !== undefined ? new OrigWorker(blobUrl, options) : new OrigWorker(blobUrl);
+        setTimeout(function() {
+          try { URL.revokeObjectURL(blobUrl); } catch(e) {}
+        }, 60000);
+        const origPost = worker.postMessage.bind(worker);
+        let sendCount = 0;
+        worker.postMessage = function(data, transfer) {
+          if (sendCount < 6) {
+            sendCount++;
+            postWorkerDebug('send#' + sendCount, absUrl, summarizeWorkerPayload(data));
+          }
+          return transfer !== undefined ? origPost(data, transfer) : origPost(data);
+        };
+        let msgCount = 0;
+        worker.addEventListener('message', function(ev) {
+          if (msgCount >= 6) return;
+          msgCount++;
+          postWorkerDebug('message#' + msgCount, absUrl, summarizeWorkerPayload(ev && ev.data));
+        });
+        worker.addEventListener('error', function(ev) {
+          const msg = (ev && ev.message) || 'worker error';
+          const loc = ev && ev.filename ? (' @ ' + ev.filename + ':' + (ev.lineno || 0)) : '';
+          postWorkerDebug('error', absUrl, msg + loc);
+        });
+        postWorkerDebug('spawned', absUrl, 'shimmed sync worker');
+        return worker;
+      } catch(err) {
+        postWorkerDebug('fallback', absUrl, err && err.message ? err.message : String(err));
+        return options !== undefined ? new OrigWorker(scriptURL, options) : new OrigWorker(scriptURL);
+      }
+    }
+
+    WrappedWorker.prototype = OrigWorker.prototype;
+    try { Object.setPrototypeOf(WrappedWorker, OrigWorker); } catch(e) {}
+    window.Worker = WrappedWorker;
+  });
 
   // ─── Full Mock XHR Class ──────────────────────────────────────────────────
   // Object.defineProperty on native WebKit XHR properties (readyState, status,
@@ -1274,11 +1774,11 @@
     g[7] = true;        // Field 8: isAvailableOffline (Be(g, 8))
     g[8] = 1;           // Field 9: number (ze(g, 9)) -> NEc[1] = 2
     g[9] = true;        // Field 10: isPinned / available offline (Fe(g, 10))
-    g[10] = 0;          // Field 11: number
-    g[11] = 0;          // Field 12: number
-    g[12] = false;      // Field 13: boolean
-    g[13] = true;       // Field 14: boolean
-    g[14] = null;       // Field 15: null
+    g[10] = 0;          // Field 11: lastSyncStartTime (lsst)
+    g[11] = 0;          // Field 12: lastSyncFinishTime (lsft)
+    g[12] = OFFLINE_SUITE_CONFIG.ITEM_SYNC_DEFAULTS.lastSyncSuccess;         // Field 13: lastSyncSuccess (lss)
+    g[13] = OFFLINE_SUITE_CONFIG.ITEM_SYNC_DEFAULTS.hasUndeliverableChanges; // Field 14: hasUndeliverableChanges (pendingQueueState == 0)
+    g[14] = null;       // Field 15: mimeType
     return g;
   }
 
@@ -1292,7 +1792,13 @@
    *   Type 6 (pMw): nm(f.response, iNw, 5) -> nm(f, hOp, 1) -> eligibility
    */
   function buildUnifiedPortResponse(type) {
-    const numType = typeof type === 'number' ? type : 4;
+    const numType = typeof type === 'number' && !isNaN(type) ? type : 4;
+    if (OFFLINE_SUITE_CONFIG.KNOWN_REQUEST_TYPES.indexOf(numType) === -1) {
+      if (health.unknownRequestTypes.indexOf(numType) === -1 && health.unknownRequestTypes.length < 20) {
+        health.unknownRequestTypes.push(numType);
+      }
+      dbg('Handling unknown future port request type gracefully:', numType);
+    }
 
     // Exact replies captured from the real Chrome extension (port trace):
     //   [12]  -> [12]
@@ -1787,12 +2293,11 @@
 
   function handlePortMessage(e) {
     const replyPort = e.ports && e.ports[0];
-    if (replyPort) {
-      window.__offlineSuitePorts.push(replyPort);
-    }
+    retainPort(replyPort);
     dbg('handlePortMessage called, has replyPort:', !!replyPort, 'data:', JSON.stringify(e.data));
     if (!replyPort) return;
 
+    health.portMessagesHandled++;
     const req = e.data;
     let type = 4;
     if (Array.isArray(req)) {
@@ -1812,8 +2317,8 @@
 
     if (type === 1) {
       const userChan = new MessageChannel();
-      window.__offlineSuiteChannels.push(userChan);
-      window.__offlineSuitePorts.push(userChan.port1, userChan.port2);
+      retainChannel(userChan);
+      retainPort(userChan.port1, userChan.port2);
       userChan.port2.onmessage = handlePortMessage;
       try {
         replyPort.postMessage(resp, [userChan.port1]);
@@ -1832,7 +2337,7 @@
   function configurePort(port) {
     if (!port || port.__offlineSuiteConfigured) return;
     port.__offlineSuiteConfigured = true;
-    window.__offlineSuitePorts.push(port);
+    retainPort(port);
     port.onmessage = handlePortMessage;
   }
 
@@ -1893,10 +2398,10 @@
           var pType = (p.type === 'ritz' || p.type === 'punch' || p.type === 'drawing') ? p.type : 'kix';
           var mod = typeof p.modifiedTime === 'number' ? p.modifiedTime : Date.now();
           var viewed = typeof p.viewedTime === 'number' ? p.viewedTime : Date.now();
-          return [String(p.docId || 'doc_offline_ready'), String(p.title || 'Document'), pType, mod, viewed, null, true, true, 1, true, 0, 0, false, true, null];
+          return [String(p.docId || 'doc_offline_ready'), String(p.title || 'Document'), pType, mod, viewed, null, true, true, 1, true, 0, 0, ${JSON.stringify(OFFLINE_SUITE_CONFIG.ITEM_SYNC_DEFAULTS.lastSyncSuccess)}, ${JSON.stringify(OFFLINE_SUITE_CONFIG.ITEM_SYNC_DEFAULTS.hasUndeliverableChanges)}, null];
         });
         if (protoItems.length === 0) {
-          protoItems = [['doc_offline_ready', 'Document', 'kix', Date.now(), Date.now(), null, true, true, 1, true, 0, 0, false, true, null]];
+          protoItems = [['doc_offline_ready', 'Document', 'kix', Date.now(), Date.now(), null, true, true, 1, true, 0, 0, ${JSON.stringify(OFFLINE_SUITE_CONFIG.ITEM_SYNC_DEFAULTS.lastSyncSuccess)}, ${JSON.stringify(OFFLINE_SUITE_CONFIG.ITEM_SYNC_DEFAULTS.hasUndeliverableChanges)}, null]];
         }
         var jFc = [protoItems];
         var qAp = [1, 1, 1];
@@ -1917,7 +2422,10 @@
 
       function onIframeMsg(e) {
         var replyPort = e.ports && e.ports[0];
-        if (replyPort) window.__offlineSuitePorts.push(replyPort);
+        if (replyPort) {
+          window.__offlineSuitePorts.push(replyPort);
+          while (window.__offlineSuitePorts.length > ${OFFLINE_SUITE_CONFIG.MAX_RETAINED_PORTS}) window.__offlineSuitePorts.shift();
+        }
         if (!replyPort) return;
         var req = e.data;
         var type = 4;
@@ -1933,6 +2441,7 @@
           var uc = new MessageChannel();
           window.__offlineSuiteChannels.push(uc);
           window.__offlineSuitePorts.push(uc.port1, uc.port2);
+          while (window.__offlineSuitePorts.length > ${OFFLINE_SUITE_CONFIG.MAX_RETAINED_PORTS}) window.__offlineSuitePorts.shift();
           uc.port2.onmessage = onIframeMsg;
           try { replyPort.postMessage(resp, [uc.port1]); } catch(x) { replyPort.postMessage(resp); }
         } else {
@@ -1948,7 +2457,45 @@
     } catch(e) {}
   })();`;
 
-  try {
+  runSection('iframeInterception', function() {
+    function sendSyntheticHandshake(iframe) {
+      if (!iframe || iframe.__offlineSuiteHandshakeComplete) return;
+      try {
+        const chan = new MessageChannel();
+        retainChannel(chan);
+        retainPort(chan.port1, chan.port2);
+        configurePort(chan.port2);
+
+        const event = new MessageEvent('message', {
+          data: '',
+          origin: window.location.origin,
+          ports: [chan.port1]
+        });
+        event.__isOfflineSuiteHandshake = true;
+        try {
+          Object.defineProperty(event, 'source', {
+            get: function() { return iframe.contentWindow; },
+            configurable: true
+          });
+        } catch(e) {}
+        try {
+          Object.defineProperty(event, 'origin', {
+            get: function() { return window.location.origin; },
+            configurable: true
+          });
+        } catch(e) {}
+        try {
+          Object.defineProperty(event, 'ports', {
+            get: function() { return [chan.port1]; },
+            configurable: true
+          });
+        } catch(e) {}
+        window.dispatchEvent(event);
+        iframe.__offlineSuiteHandshakeComplete = true;
+        health.handshakesCompleted++;
+      } catch(e) {}
+    }
+
     function injectHandshakeIntoIframe(iframe) {
       if (!iframe || iframe.__offlineSuiteHandshakeSent) return;
       iframe.__offlineSuiteHandshakeSent = true;
@@ -1961,6 +2508,7 @@
           script.textContent = IFRAME_HANDSHAKE_SCRIPT;
           (doc.head || doc.documentElement || doc).appendChild(script);
           iframe.__offlineSuiteHandshakeComplete = true;
+          health.handshakesCompleted++;
           return true;
         } catch(e) {
           // Cross-origin or not yet loaded — fall back to synthetic event
@@ -1968,63 +2516,34 @@
         }
       }
 
-      // Try immediately
       if (!tryInject()) {
-        // Try on load/error
         iframe.addEventListener('load', function() { tryInject(); });
         iframe.addEventListener('error', function() { tryInject(); });
       }
 
-      // Single fallback synthetic handshake after 250ms if script injection didn't complete
-      setTimeout(function() {
-        if (iframe.__offlineSuiteHandshakeComplete) return;
-        try {
-          const chan = new MessageChannel();
-          window.__offlineSuiteChannels.push(chan);
-          window.__offlineSuitePorts.push(chan.port1, chan.port2);
-          configurePort(chan.port2);
+      // Primary and delayed fallback synthetic handshakes if iframe injection didn't complete
+      setTimeout(function() { sendSyntheticHandshake(iframe); }, 250);
+      setTimeout(function() { sendSyntheticHandshake(iframe); }, 1200);
+    }
 
-          const event = new MessageEvent('message', {
-            data: '',
-            origin: window.location.origin,
-            ports: [chan.port1]
-          });
-          event.__isOfflineSuiteHandshake = true;
-          try {
-            Object.defineProperty(event, 'source', {
-              get: function() { return iframe.contentWindow; },
-              configurable: true
-            });
-          } catch(e) {}
-          try {
-            Object.defineProperty(event, 'origin', {
-              get: function() { return window.location.origin; },
-              configurable: true
-            });
-          } catch(e) {}
-          try {
-            Object.defineProperty(event, 'ports', {
-              get: function() { return [chan.port1]; },
-              configurable: true
-            });
-          } catch(e) {}
-          window.dispatchEvent(event);
-          iframe.__offlineSuiteHandshakeComplete = true;
-        } catch(e) {}
-      }, 250);
+    function isMatchingHandshakeIframe(el) {
+      if (!el || el.tagName !== 'IFRAME') return false;
+      const src = el.src || el.getAttribute('src') || '';
+      if (matchesUrlPattern(src, OFFLINE_SUITE_CONFIG.IFRAME_EXCLUDE_PATTERNS)) return false;
+      return el.id === 'extensionFrame' || matchesUrlPattern(src, OFFLINE_SUITE_CONFIG.IFRAME_PATTERNS);
     }
 
     function checkAndInject(el) {
       if (el && el.tagName === 'IFRAME') {
         const src = el.src || el.getAttribute('src') || '';
         dbg('Detected iframe:', src.slice(0, 120));
-        if (src.includes('iframeapi') || src.includes('/offline') || src.includes('extensionframe')) {
+        if (isMatchingHandshakeIframe(el)) {
           dbg('>>> Matching iframe found — injecting handshake');
           injectHandshakeIntoIframe(el);
         }
       } else if (el && el.tagName === 'SCRIPT') {
         const src = el.src || el.getAttribute('src') || '';
-        if (src.includes('page_embed_script.js') || src.includes('chrome-extension://')) {
+        if (matchesUrlPattern(src, OFFLINE_SUITE_CONFIG.SCRIPT_BYPASS_PATTERNS)) {
           dbg('>>> Intercepted page_embed_script.js insertion — faking load success');
           try {
             el.removeAttribute('src');
@@ -2056,7 +2575,7 @@
       return res;
     };
 
-    // Hook iframe.src setter
+    // Hook iframe.src setter and setAttribute('src', ...)
     const iframeSrcDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
     if (iframeSrcDesc && iframeSrcDesc.set) {
       const origSrcSet = iframeSrcDesc.set;
@@ -2064,7 +2583,8 @@
         set: function(val) {
           origSrcSet.call(this, val);
           try {
-            if (typeof val === 'string' && (val.includes('iframeapi') || val.includes('/offline'))) {
+            if (!matchesUrlPattern(val, OFFLINE_SUITE_CONFIG.IFRAME_EXCLUDE_PATTERNS) &&
+                (this.id === 'extensionFrame' || matchesUrlPattern(val, OFFLINE_SUITE_CONFIG.IFRAME_PATTERNS))) {
               injectHandshakeIntoIframe(this);
             }
           } catch(e) {}
@@ -2074,13 +2594,28 @@
       });
     }
 
+    const origIframeSetAttribute = HTMLIFrameElement.prototype.setAttribute;
+    if (origIframeSetAttribute) {
+      HTMLIFrameElement.prototype.setAttribute = function(name, value) {
+        const res = origIframeSetAttribute.apply(this, arguments);
+        try {
+          if (String(name).toLowerCase() === 'src' &&
+              !matchesUrlPattern(value, OFFLINE_SUITE_CONFIG.IFRAME_EXCLUDE_PATTERNS) &&
+              (this.id === 'extensionFrame' || matchesUrlPattern(value, OFFLINE_SUITE_CONFIG.IFRAME_PATTERNS))) {
+            injectHandshakeIntoIframe(this);
+          }
+        } catch(e) {}
+        return res;
+      };
+    }
+
     // Hook script.src setter to intercept page_embed_script.js before CSP blocks it
     const scriptSrcDesc = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src');
     if (scriptSrcDesc && scriptSrcDesc.set) {
       const origScriptSrcSet = scriptSrcDesc.set;
       Object.defineProperty(HTMLScriptElement.prototype, 'src', {
         set: function(val) {
-          if (typeof val === 'string' && (val.includes('page_embed_script.js') || val.includes('chrome-extension://'))) {
+          if (matchesUrlPattern(val, OFFLINE_SUITE_CONFIG.SCRIPT_BYPASS_PATTERNS)) {
             dbg('>>> Intercepted script.src set to page_embed_script.js — faking success');
             const self = this;
             setTimeout(function() {
@@ -2101,49 +2636,56 @@
 
     // MutationObserver fallback
     if (typeof MutationObserver !== 'undefined') {
+      const iframeQuerySelector = OFFLINE_SUITE_CONFIG.IFRAME_PATTERNS.map(function(p) {
+        return 'iframe[src*="' + p + '"]';
+      }).join(', ') + ', iframe#extensionFrame';
       const observer = new MutationObserver(function(mutations) {
         for (const mut of mutations) {
           for (const node of mut.addedNodes) {
             checkAndInject(node);
             if (node.querySelectorAll) {
-              node.querySelectorAll('iframe[src*="iframeapi"], iframe[src*="offline"]').forEach(checkAndInject);
+              node.querySelectorAll(iframeQuerySelector).forEach(checkAndInject);
             }
           }
         }
       });
       observer.observe(document.documentElement || document, { childList: true, subtree: true });
     }
-  } catch(e) {}
+  });
 
   // ═══════════════════════════════════════════════════════════════════════════
   // SECTION 12: Iframe-Context Handshake (runs when this script is injected
   // into the offline extension iframe itself via forMainFrameOnly: false)
   // ═══════════════════════════════════════════════════════════════════════════
 
-  try {
+  runSection('iframeSelfHandshake', function() {
     if (window !== window.top) {
       const path = window.location.pathname || '';
       const href = window.location.href || '';
       dbg('Running in iframe:', href);
-      if (path.includes('/offline') || path.includes('iframeapi') || href.includes('extensionframe')) {
+      if (!matchesUrlPattern(path, OFFLINE_SUITE_CONFIG.IFRAME_EXCLUDE_PATTERNS) &&
+          !matchesUrlPattern(href, OFFLINE_SUITE_CONFIG.IFRAME_EXCLUDE_PATTERNS) &&
+          (matchesUrlPattern(path, OFFLINE_SUITE_CONFIG.IFRAME_PATTERNS) || matchesUrlPattern(href, OFFLINE_SUITE_CONFIG.IFRAME_PATTERNS))) {
         dbg('>>> Iframe matches extension handshake pattern — sending handshake');
         let handshakeSent = false;
         function sendIframeHandshake() {
           if (handshakeSent) return;
           try {
             const chan = new MessageChannel();
-            window.__offlineSuiteChannels.push(chan);
-            window.__offlineSuitePorts.push(chan.port1, chan.port2);
+            retainChannel(chan);
+            retainPort(chan.port1, chan.port2);
             chan.port2.onmessage = handlePortMessage;
             window.parent.postMessage('', '*', [chan.port1]);
             handshakeSent = true;
+            health.handshakesCompleted++;
           } catch(e) {}
         }
         sendIframeHandshake();
         setTimeout(function() { if (!handshakeSent) sendIframeHandshake(); }, 200);
+        setTimeout(function() { if (!handshakeSent) sendIframeHandshake(); }, 900);
       }
     }
-  } catch(e) {}
+  });
 
   // ═══════════════════════════════════════════════════════════════════════════
   // SECTION 13: Window Message Handler Wrapper
@@ -2151,14 +2693,17 @@
   // messages and provide correct event.source when needed.
   // ═══════════════════════════════════════════════════════════════════════════
 
-  try {
+  runSection('windowMessageWrapper', function() {
+    const iframeLookupSelector = OFFLINE_SUITE_CONFIG.IFRAME_PATTERNS.map(function(p) {
+      return 'iframe[src*="' + p + '"]';
+    }).join(', ') + ', iframe#extensionFrame';
     const origAddEvt = EventTarget.prototype.addEventListener;
     EventTarget.prototype.addEventListener = function(type, listener, options) {
       if (this === window && type === 'message' && typeof listener === 'function') {
         const wrapped = function(event) {
           // If this is our synthetic or iframe handshake with ports, guarantee source matches iframe.contentWindow
-          if (event && (event.__isOfflineSuiteHandshake || (event.ports && event.ports.length && !event.origin?.includes('ogs.google.com')))) {
-            const ifr = document.querySelector('iframe[src*="iframeapi"], iframe[src*="offline"]');
+          if (event && (event.__isOfflineSuiteHandshake || (event.data === '' && event.ports && event.ports.length === 1 && (!event.origin || event.origin === window.location.origin || event.origin === 'null')))) {
+            const ifr = document.querySelector(iframeLookupSelector);
             if (ifr && ifr.contentWindow) {
               try {
                 Object.defineProperty(event, 'source', {
@@ -2180,7 +2725,7 @@
       }
       return origAddEvt.apply(this, arguments);
     };
-  } catch(e) {}
+  });
 
   // ═══════════════════════════════════════════════════════════════════════════
   // SECTION 13B: Settings Dialog DOM Reconciler & Interactive Switch
@@ -2191,14 +2736,16 @@
   //   3. Supports full interactive click toggling (OFF <-> ON)
   // ═══════════════════════════════════════════════════════════════════════════
 
-  try {
+  runSection('settingsDialogReconciler', function() {
     const ENABLED_DESC_HTML = 'Not recommended on public or shared computers. <a class="docs-homescreen-settings-offline-learn-more" href="https://support.google.com/docs/answer/6388102" target="_blank" rel="noopener" style="color: #1a73e8; text-decoration: none;">Learn more</a>';
     const DISABLED_DESC_TEXT = 'Offline is turned off for this computer.';
 
     let offlineOptedIn = true;
 
     function reconcileSettingsDialog() {
-      const dialog = document.querySelector('.docs-homescreen-settings-dialog');
+      const dialog = document.querySelector('.docs-homescreen-settings-dialog') ||
+                     (document.querySelector('[role="dialog"] .docs-homescreen-settings-offline-slideswitch') &&
+                      document.querySelector('[role="dialog"] .docs-homescreen-settings-offline-slideswitch').closest('[role="dialog"]'));
       if (!dialog) return;
 
       const desc = dialog.querySelector('.docs-homescreen-settings-offline-description');
@@ -2281,10 +2828,16 @@
     }
 
     if (window === window.top) {
+      let settingsReconcileTimer = null;
+      const scheduleSettingsReconcile = function() {
+        if (settingsReconcileTimer) return;
+        settingsReconcileTimer = setTimeout(function() {
+          settingsReconcileTimer = null;
+          try { reconcileSettingsDialog(); } catch(e) {}
+        }, 120);
+      };
       if (typeof MutationObserver !== 'undefined') {
-        const settingsObserver = new MutationObserver(function() {
-          reconcileSettingsDialog();
-        });
+        const settingsObserver = new MutationObserver(scheduleSettingsReconcile);
         settingsObserver.observe(document.documentElement || document, {
           childList: true,
           subtree: true,
@@ -2293,7 +2846,7 @@
       }
       setInterval(reconcileSettingsDialog, 1000);
     }
-  } catch(e) {}
+  });
 
   // ═══════════════════════════════════════════════════════════════════════════
   // SECTION 14: Document Auto-Saver (Swift Bridge)
@@ -2394,7 +2947,7 @@
       } else {
         existingList.unshift(docEntry);
       }
-      localStorage.setItem('__offlineSuite_trackedDocs', JSON.stringify(existingList));
+      localStorage.setItem('__offlineSuite_trackedDocs', JSON.stringify(existingList.slice(0, OFFLINE_SUITE_CONFIG.MAX_TRACKED_DOCS)));
     } catch(e) {}
 
     try {
@@ -2465,7 +3018,7 @@
       }
     });
 
-    const list = Array.from(docsMap.values());
+    const list = Array.from(docsMap.values()).slice(0, OFFLINE_SUITE_CONFIG.MAX_TRACKED_DOCS);
     if (list.length > 0) {
       try {
         localStorage.setItem('__offlineSuite_trackedDocs', JSON.stringify(list));
@@ -2511,8 +3064,122 @@
   document.addEventListener('mouseup', scheduleTrack, { passive: true });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // SECTION 16: Ready Signal
-  // Notify Swift that OfflineSuite bridge is active
+  // SECTION 15B: Google Sheets Static Asset Precaching & Offline Script Recovery
+  // Warms waffle_js_prod (core, ritzmain, edit, postshellbase), calcworker JS/WASM,
+  // and homescreen bundles into HTTP Cache + CacheStorage when online, and recovers
+  // failed <script> loads from CacheStorage when offline.
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  runSection('sheetsAssetPrecache', function() {
+    if (window !== window.top) return;
+    const pagePath = window.location.pathname || '';
+    if (!pagePath.includes('/spreadsheets')) return;
+
+    function addCandidateUrl(set, raw) {
+      if (!raw || typeof raw !== 'string') return;
+      const decoded = raw.replace(/\\u003d/gi, '=').replace(/\\\//g, '/').trim();
+      if (!decoded || decoded.endsWith('/')) return;
+      if (isSheetsStaticAssetUrl(decoded)) {
+        const normalized = normalizeSameOriginUrl(decoded);
+        if (normalized) set.add(normalized);
+      }
+    }
+
+    function collectSheetsAssetUrls() {
+      const urls = new Set();
+      try {
+        const flags = window._docs_flag_initialData;
+        if (flags && typeof flags === 'object') {
+          Object.keys(flags).forEach(function(k) {
+            addCandidateUrl(urls, k);
+            if (typeof flags[k] === 'string') addCandidateUrl(urls, flags[k]);
+          });
+        }
+      } catch(e) {}
+
+      try {
+        document.querySelectorAll('script[src], link[rel="stylesheet"][href]').forEach(function(el) {
+          addCandidateUrl(urls, el.getAttribute('src') || el.getAttribute('href') || el.src || el.href);
+        });
+      } catch(e) {}
+
+      try {
+        const assetRegex = /(?:\/_\/spreadsheets\/_\/js\/|\/spreadsheets\/j2clritzapp\/|\/static\/spreadsheets2\/client\/)(?:\\u003d|\\\/|[^"'\\\s<>)]+)+/g;
+        document.querySelectorAll('script:not([src])').forEach(function(sc) {
+          const txt = sc.textContent || '';
+          if (!txt.includes('spreadsheets')) return;
+          const matches = txt.match(assetRegex);
+          if (matches) {
+            matches.forEach(function(m) { addCandidateUrl(urls, m); });
+          }
+        });
+      } catch(e) {}
+
+      return Array.from(urls).slice(0, OFFLINE_SUITE_CONFIG.MAX_SHEETS_PRECACHE_URLS);
+    }
+
+    let sheetsPrecached = false;
+    function precacheSheetsAssets() {
+      if (sheetsPrecached || window.__offlineSuiteNetworkOffline || !nativeOrigFetch || typeof caches === 'undefined') return;
+      sheetsPrecached = true;
+      const candidates = collectSheetsAssetUrls();
+      if (candidates.length === 0) return;
+
+      caches.open(OFFLINE_SUITE_CONFIG.SHEETS_ASSET_CACHE).then(function(cache) {
+        candidates.forEach(function(assetUrl, idx) {
+          setTimeout(function() {
+            if (window.__offlineSuiteNetworkOffline) return;
+            cache.match(assetUrl).then(function(hit) {
+              if (hit) return;
+              return nativeOrigFetch(assetUrl, { credentials: 'same-origin', cache: 'default' }).then(function(res) {
+                if (res && res.ok) {
+                  return cache.put(assetUrl, res.clone());
+                }
+              });
+            }).catch(function() {});
+          }, 300 + idx * 200);
+        });
+      }).catch(function() {});
+    }
+
+    if (document.readyState === 'complete') {
+      setTimeout(precacheSheetsAssets, 400);
+    } else {
+      window.addEventListener('load', function() {
+        setTimeout(precacheSheetsAssets, 400);
+      }, { once: true });
+    }
+
+    window.addEventListener('error', function(ev) {
+      const target = ev && ev.target;
+      if (!target || target.tagName !== 'SCRIPT' || target.__offlineSuiteRetried) return;
+      if (window.__offlineSuiteNetworkOffline !== true || typeof caches === 'undefined') return;
+      const src = target.src || target.getAttribute('src') || '';
+      if (!isSheetsStaticAssetUrl(src)) return;
+      const normalized = normalizeSameOriginUrl(src);
+      if (!normalized) return;
+
+      target.__offlineSuiteRetried = true;
+      caches.match(normalized).then(function(res) {
+        if (!res) return;
+        return res.text().then(function(code) {
+          if (!code) return;
+          const inlineScript = document.createElement('script');
+          inlineScript.textContent = code;
+          (document.head || document.documentElement).appendChild(inlineScript);
+          try {
+            const loadEvt = new Event('load');
+            target.dispatchEvent(loadEvt);
+            if (typeof target.onload === 'function') target.onload(loadEvt);
+          } catch(e) {}
+        });
+      }).catch(function() {});
+    }, true);
+  });
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // SECTION 16: Ready Signal & Health Telemetry
+  // Notify Swift that OfflineSuite bridge is active and report resilience stats
   // ═══════════════════════════════════════════════════════════════════════════
 
   try {
@@ -2520,8 +3187,25 @@
       window.webkit.messageHandlers.offlineSuite.postMessage({
         action: 'bridgeReady',
         version: EXT_VERSION,
-        extensionId: EXT_ID
+        bridgeVersion: OFFLINE_SUITE_CONFIG.BRIDGE_VERSION,
+        extensionId: EXT_ID,
+        sectionsFailed: health.sectionsFailed.slice(),
+        isResilient: true
       });
+
+      if (window === window.top) {
+        setTimeout(function() {
+          try {
+            window.webkit.messageHandlers.offlineSuite.postMessage({
+              action: 'bridgeHealth',
+              bridgeVersion: OFFLINE_SUITE_CONFIG.BRIDGE_VERSION,
+              sectionsFailed: health.sectionsFailed.slice(),
+              handshakesCompleted: health.handshakesCompleted,
+              idbSeeded: health.idbSeeded
+            });
+          } catch(e) {}
+        }, 2500);
+      }
     }
   } catch(e) {}
 

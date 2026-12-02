@@ -137,6 +137,28 @@ public final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(weatherAtmosphereMode.rawValue, forKey: "Workspace_WeatherAtmosphereMode") }
     }
     
+    @Published public var weatherTimeOfDayMode: WeatherTimeOfDayMode {
+        didSet { UserDefaults.standard.set(weatherTimeOfDayMode.rawValue, forKey: "Workspace_WeatherTimeOfDayMode") }
+    }
+    
+    @Published public var showHolidayChristmasTree: Bool {
+        didSet { UserDefaults.standard.set(showHolidayChristmasTree, forKey: "Workspace_ShowHolidayChristmasTree") }
+    }
+    
+    @Published public var enableOGKeybinds: Bool {
+        didSet { UserDefaults.standard.set(enableOGKeybinds, forKey: "Workspace_EnableOGKeybinds") }
+    }
+    
+    @Published public var isTouchIDLockEnabled: Bool {
+        didSet { UserDefaults.standard.set(isTouchIDLockEnabled, forKey: "Workspace_TouchIDLockEnabled") }
+    }
+    
+    @Published public var lockOnMacSleep: Bool {
+        didSet { UserDefaults.standard.set(lockOnMacSleep, forKey: "Workspace_LockOnMacSleep") }
+    }
+    
+    @Published public var isAppLocked: Bool = false
+    
     // App viewing layout mode (Everything, Essentials [Default], Minimalist ["At a glance"])
     @Published public var appViewMode: AppViewMode {
         didSet { UserDefaults.standard.set(appViewMode.rawValue, forKey: "appViewMode") }
@@ -359,6 +381,21 @@ public final class AppState: ObservableObject {
         } else {
             self.weatherAtmosphereMode = .auto
         }
+        
+        if let rawTimeOfDay = UserDefaults.standard.string(forKey: "Workspace_WeatherTimeOfDayMode"),
+           let timeOfDay = WeatherTimeOfDayMode(rawValue: rawTimeOfDay) {
+            self.weatherTimeOfDayMode = timeOfDay
+        } else {
+            self.weatherTimeOfDayMode = .auto
+        }
+        
+        self.showHolidayChristmasTree = UserDefaults.standard.object(forKey: "Workspace_ShowHolidayChristmasTree") as? Bool ?? true
+        self.enableOGKeybinds = UserDefaults.standard.object(forKey: "Workspace_EnableOGKeybinds") as? Bool ?? false
+        let touchIDEnabled = UserDefaults.standard.object(forKey: "Workspace_TouchIDLockEnabled") as? Bool ?? false
+        let setupDone = UserDefaults.standard.bool(forKey: kHasCompletedSetupKey)
+        self.isTouchIDLockEnabled = touchIDEnabled
+        self.lockOnMacSleep = UserDefaults.standard.object(forKey: "Workspace_LockOnMacSleep") as? Bool ?? true
+        self.isAppLocked = setupDone && touchIDEnabled
         
         // Load App View Mode (defaults to Essentials)
         if let rawMode = UserDefaults.standard.string(forKey: "appViewMode"),
@@ -1411,7 +1448,10 @@ public final class AppState: ObservableObject {
             "Workspace_ShowOfflineDocsSection",
             "Workspace_ShowRecentlyUsedSection",
             "Workspace_WeatherAtmosphereEnabled",
-            "Workspace_WeatherAtmosphereMode"
+            "Workspace_WeatherAtmosphereMode",
+            "Workspace_WeatherTimeOfDayMode",
+            "Workspace_ShowHolidayChristmasTree",
+            "Workspace_EnableOGKeybinds"
         ]
         for key in keysToReset {
             UserDefaults.standard.removeObject(forKey: key)
@@ -1435,6 +1475,12 @@ public final class AppState: ObservableObject {
         isGroupsCollapsed = false
         isWeatherAtmosphereEnabled = true
         weatherAtmosphereMode = .auto
+        weatherTimeOfDayMode = .auto
+        showHolidayChristmasTree = true
+        enableOGKeybinds = false
+        isTouchIDLockEnabled = false
+        lockOnMacSleep = true
+        isAppLocked = false
         
         var freshProfile = UserProfile.default
         freshProfile.accountId = UUID().uuidString
@@ -1515,5 +1561,23 @@ public final class AppState: ObservableObject {
         // Reset setup and selection
         selectedAppId = nil
         hasCompletedSetup = false
+    }
+    
+    // MARK: - Touch ID App Lock & Unlock
+    public func lockApp() {
+        guard hasCompletedSetup, isTouchIDLockEnabled else { return }
+        showingSettings = false
+        isAppLocked = true
+    }
+    
+    public func unlockApp(completion: (@MainActor @Sendable (Bool, String?) -> Void)? = nil) {
+        PasskeyAuthService.shared.authenticateWithPasskey(reason: "unlock Workspace.mac") { [weak self] success, error in
+            if success {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    self?.isAppLocked = false
+                }
+            }
+            completion?(success, error)
+        }
     }
 }

@@ -27,7 +27,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     
     public var subtitle: String {
         switch self {
-        case .general: return "Configure viewing modes and setup preferences."
+        case .general: return "Configure viewing modes, OG Keybinds, and setup preferences."
         case .homeScreen: return "Customize visible home sections, tiles, and dynamic weather atmosphere."
         case .appearance: return "Choose how Workspace.mac looks on your Mac."
         case .weather: return "Manage local time display, units, and encrypted weather locations."
@@ -54,13 +54,16 @@ public struct SettingsView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var weatherService = WeatherService.shared
     @ObservedObject private var offlineManager = OfflineManager.shared
+    @ObservedObject private var offlineEngine = OfflineSuiteEngine.shared
     @Environment(\.dismiss) private var dismiss
     
     @State private var selectedTab: SettingsTab = .general
+    @State private var selectedOGKeybindApp: OGKeybindsManager.EditorApp = .docs
     @State private var hoveredTab: SettingsTab? = nil
     @State private var showingClearCookiesAlert: Bool = false
     @State private var showingFreshResetPopup: Bool = false
     @State private var cookiesClearedMessage: Bool = false
+    @State private var touchIDFeedback: String? = nil
     @State private var citySearchQuery: String = ""
     
     @State private var newAccountLabel: String = "Work"
@@ -342,6 +345,86 @@ public struct SettingsView: View {
         .padding(16)
         .liquidGlass(cornerRadius: 14)
         
+        // OG Keybinds (Native Microsoft Office Controls)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("OG KEYBINDS")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+                
+                Text("NEW")
+                    .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                    .foregroundStyle(Color(hex: "1A73E8"))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color(hex: "1A73E8").opacity(0.14)))
+                    .overlay(Capsule().stroke(Color(hex: "1A73E8").opacity(0.35), lineWidth: 0.75))
+                
+                Spacer()
+                
+                Toggle("", isOn: $state.enableOGKeybinds)
+                    .toggleStyle(.switch)
+            }
+            
+            Text("Brings native Microsoft Office shortcuts to Google Docs, Slides, and Sheets. Because Workspace.mac isn't a web browser, ⌘R aligns text right in Docs/Slides or fills right in Sheets instead of reloading.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            
+            if state.enableOGKeybinds {
+                Divider().opacity(0.3)
+                
+                HStack {
+                    Text("SHORTCUT MAP")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    
+                    Spacer()
+                    
+                    Picker("", selection: $selectedOGKeybindApp) {
+                        ForEach(OGKeybindsManager.EditorApp.allCases) { editor in
+                            Text(editor.displayName).tag(editor)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 220)
+                }
+                
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                    spacing: 6
+                ) {
+                    ForEach(OGKeybindsManager.cheatSheet(for: selectedOGKeybindApp)) { item in
+                        HStack(spacing: 6) {
+                            Text(item.officeShortcut)
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(Color(hex: "1A73E8"))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color(hex: "1A73E8").opacity(0.12)))
+                            
+                            Text(item.action)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            
+                            Spacer(minLength: 4)
+                            
+                            Text(item.workspaceEquivalent)
+                                .font(.system(size: 9.5, weight: .semibold, design: item.isNativePassthrough ? .rounded : .monospaced))
+                                .foregroundStyle(item.isNativePassthrough ? Color(hex: "0F9D58") : .secondary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.03)))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.primary.opacity(0.06), lineWidth: 1))
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .liquidGlass(cornerRadius: 14)
+        
         // Reset / Re-run Setup Wizard
         VStack(alignment: .leading, spacing: 10) {
             Text("SETUP WIZARD")
@@ -555,11 +638,35 @@ public struct SettingsView: View {
                     .toggleStyle(.switch)
             }
             
-            Text("When enabled, Clear skies emit a subtle yellow glow from the top-right corner, Fog drifts translucent clouds, Rain and Thunderstorms bring falling droplets, Snow drops flurries, and freezing conditions bloom stationary frost crystals.")
+            Text("When enabled, your Home background adapts automatically between Day and Night (switching to cool moonlight, subtle starlight, and nocturnal weather palettes after 7:00 PM or local sunset): Clear skies shift from warm solar glow to silver-blue moonlight, Fog cools into indigo mist, Rain dims under moonlit streaks, Thunderstorms boost lightning contrast, and Snow/Frost sparkle in crisp icy hues.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             
             if state.isWeatherAtmosphereEnabled {
+                Divider().opacity(0.3)
+                
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("DAY / NIGHT CYCLE")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        
+                        Spacer()
+                        
+                        Picker("", selection: $state.weatherTimeOfDayMode) {
+                            ForEach(WeatherTimeOfDayMode.allCases) { cycle in
+                                Text(cycle.rawValue).tag(cycle)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 240)
+                    }
+                    
+                    Text("Auto switches to Night from 7:00 PM to 6:00 AM (or after local sunset when Live Weather is enabled).")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+                
                 Divider().opacity(0.3)
                 
                 VStack(alignment: .leading, spacing: 8) {
@@ -611,6 +718,42 @@ public struct SettingsView: View {
         .padding(16)
         .liquidGlass(cornerRadius: 14)
         
+        // 1B. Limited-Time Holiday Christmas Tree Card
+        if HomeChristmasTreeView.isHolidaySeasonActive() {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("FESTIVE CHRISTMAS TREE")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    
+                    Text("LIMITED TIME • UNTIL JAN 6, 2027")
+                        .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                        .foregroundStyle(Color(hex: "F59E0B"))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(Color(hex: "F59E0B").opacity(0.14))
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(Color(hex: "F59E0B").opacity(0.35), lineWidth: 0.75)
+                        )
+                    
+                    Spacer()
+                    
+                    Toggle("", isOn: $state.showHolidayChristmasTree)
+                        .toggleStyle(.switch)
+                }
+                
+                Text("Displays a softly swaying Christmas tree in the bottom-right corner behind your Home tiles with twinkling lights, baubles, and an apps.mac star topper. When Snowing is active, snow gradually collects on its branches. Automatically turns off after January 6, 2027.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(16)
+            .liquidGlass(cornerRadius: 14)
+        }
+        
         // 2. Visible Home Sections Card
         VStack(alignment: .leading, spacing: 14) {
             Text("VISIBLE HOME SECTIONS")
@@ -621,7 +764,7 @@ public struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Recent & Offline Documents")
                         .font(.system(size: 12.5, weight: .medium))
-                    Text("Show quick-resume cards for offline-enabled Google Docs & Slides (Sheets in v1.3.2).")
+                    Text("Show quick-resume cards for offline-enabled Google Docs, Sheets & Slides.")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
@@ -756,9 +899,9 @@ public struct SettingsView: View {
             
             Toggle(isOn: $weatherService.isTimeEnabled) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Show Local Time")
+                    Text("Show Time or Date in Top Bar")
                         .font(.system(size: 12, weight: .medium))
-                    Text("Display current time in the top-right header.")
+                    Text("Display current time or date in the mini top-bar widget.")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
@@ -766,6 +909,20 @@ public struct SettingsView: View {
             .toggleStyle(.checkbox)
             
             if weatherService.isTimeEnabled {
+                HStack {
+                    Text("Quick-Glance")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Picker("", selection: $weatherService.miniClockDisplay) {
+                        ForEach(MiniWidgetClockDisplay.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 150)
+                }
+                .padding(.leading, 20)
+                
                 Picker("Time Format", selection: $weatherService.is24HourTime) {
                     Text("24-Hour (16:40)").tag(true)
                     Text("12-Hour (4:40 PM)").tag(false)
@@ -1411,10 +1568,41 @@ public struct SettingsView: View {
                 )
             }
             
-            Text("Google Docs & Google Slides offline compatibility is active in v1.3.1, with core Workspace apps pre-warmed in WebKit's persistent offline storage. Google Sheets offline compatibility arrives in v1.3.2.")
+            Text("Google Docs, Google Sheets, and Google Slides offline compatibility is active, with core Workspace apps pre-warmed in WebKit's persistent offline storage and local HTML/asset caches.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineSpacing(2)
+            
+            HStack(spacing: 8) {
+                let statusColor: Color = offlineEngine.isBridgeReady
+                    ? (offlineEngine.isHealthy ? Color(hex: "0F9D58") : Color.orange)
+                    : .secondary
+                Image(systemName: offlineEngine.isBridgeReady
+                      ? (offlineEngine.isHealthy ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                      : "shield.lefthalf.filled")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                
+                if offlineEngine.isBridgeReady {
+                    let versionLabel = offlineEngine.bridgeVersion.isEmpty ? "1.3.2-resilient" : offlineEngine.bridgeVersion
+                    Text(offlineEngine.isHealthy
+                         ? "OfflineSuite Resilient Bridge • Ready (v\(versionLabel))"
+                         : "OfflineSuite Bridge • Degraded (\(offlineEngine.failedSections.count) fallback)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(offlineEngine.isHealthy ? .secondary : Color.orange)
+                } else {
+                    Text(offlineEngine.isUsingFallback
+                         ? "OfflineSuite Bridge • Bundled script missing (minimal fallback)"
+                         : "OfflineSuite Resilient Bridge • Standby (activates when Docs, Sheets, or Slides opens)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(offlineEngine.isUsingFallback ? Color.orange : .secondary)
+                }
+                
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.03)))
             
             Button(action: {
                 OfflineCacheService.shared.prewarmOfflineCache()
@@ -1433,6 +1621,89 @@ public struct SettingsView: View {
             }
             .buttonStyle(.plain)
             .disabled(OfflineCacheService.shared.isPrewarming)
+        }
+        .padding(16)
+        .liquidGlass(cornerRadius: 14)
+        
+        // Touch ID App Lock Section
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("TOUCH ID APP LOCK")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+                
+                Spacer()
+                
+                Text(state.isTouchIDLockEnabled ? "Enabled" : "Off")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(state.isTouchIDLockEnabled ? Color(hex: "0F9D58") : .secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule()
+                            .fill(state.isTouchIDLockEnabled ? Color(hex: "0F9D58").opacity(0.1) : Color.primary.opacity(0.06))
+                    )
+            }
+            
+            let authLabel = PasskeyAuthService.shared.biometricTypeString
+            let lockToggleBinding = Binding<Bool>(
+                get: { state.isTouchIDLockEnabled },
+                set: { newValue in
+                    guard newValue != state.isTouchIDLockEnabled else { return }
+                    touchIDFeedback = nil
+                    let reason = newValue ? "enable Touch ID App Lock" : "disable Touch ID App Lock"
+                    PasskeyAuthService.shared.authenticateWithPasskey(reason: reason) { success, err in
+                        if success {
+                            state.isTouchIDLockEnabled = newValue
+                        } else {
+                            touchIDFeedback = err ?? "Authentication canceled"
+                        }
+                    }
+                }
+            )
+            
+            Toggle("Lock Workspace with \(authLabel)", isOn: lockToggleBinding)
+                .font(.system(size: 12.5, weight: .semibold))
+                .disabled(!PasskeyAuthService.shared.canAuthenticateLocally)
+            
+            if state.isTouchIDLockEnabled {
+                Toggle("Lock automatically when Mac sleeps or locks", isOn: $state.lockOnMacSleep)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.primary.opacity(0.9))
+                
+                HStack {
+                    Button(action: {
+                        dismiss()
+                        state.lockApp()
+                    }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: PasskeyAuthService.shared.isBiometricsAvailable ? "touchid" : "lock.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("Lock Now (⌃⌘L)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .foregroundStyle(Color(hex: "1A73E8"))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Color(hex: "1A73E8").opacity(0.08))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    
+                    Spacer()
+                }
+            }
+            
+            if let touchIDFeedback, !touchIDFeedback.isEmpty {
+                Text(touchIDFeedback)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(hex: "EA4335"))
+            }
+            
+            Text("Requires \(authLabel) on launch, Mac sleep/screen lock, or when pressing ⌃⌘L to access Workspace.mac locally. Google's web sign-in (accounts.google.com) still uses password or 2FA because macOS restricts Google Passkeys / WebAuthn to Safari.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineSpacing(2)
         }
         .padding(16)
         .liquidGlass(cornerRadius: 14)
@@ -1560,18 +1831,18 @@ public struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 HStack(spacing: 8) {
-                    Text("v1.3.1.1 (Current)")
+                    Text("v1.3.1.1")
                         .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(Color(hex: "34A853"))
+                        .foregroundStyle(.secondary)
                     Text("— Fixes double-character typing glitch & multitasking split-screen loading")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
                 HStack(spacing: 8) {
-                    Text("v1.3.2")
+                    Text("v1.3.2 (Current)")
                         .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(Color(hex: "1A73E8"))
-                    Text("— Google Sheets offline compatibility & first-load reliability fixes")
+                        .foregroundStyle(Color(hex: "34A853"))
+                    Text("— Google Sheets offline compatibility, Touch ID App Lock, top-bar mini music player, OG Keybinds, Day/Night atmosphere & native emoji")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }

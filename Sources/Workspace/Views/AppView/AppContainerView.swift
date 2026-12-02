@@ -146,9 +146,10 @@ public struct WorkspaceAppContainer: View {
                     .zIndex(20)
                 }
                 
-                // MARK: - Left Edge Hover Zone & Draggable Bookmark Arrow
-                // "an arrow like a bookmark sticks out with an arrow pointing out from the sidebar's left side if the user's mouse hovers near the left side. the user can drag it up and down if it gets in the way."
-                if state.appViewMode != .everything && !state.isManualSidebarOpenInApp {
+                // MARK: - Left Edge Hover Zone & Draggable Bookmark Arrow (Minimalist Mode Only)
+                // Essentials and Separated modes already provide the sidebar toggle in the top bar;
+                // only Minimalist mode (which hides the top bar) needs the floating left-edge bookmark arrow.
+                if state.appViewMode == .minimalist && !state.isManualSidebarOpenInApp {
                     // Left edge trigger zone
                     Color.clear
                         .frame(width: 32, height: geometry.size.height)
@@ -358,57 +359,45 @@ public struct WorkspaceAppContainer: View {
             
             Spacer()
             
-            // App Title or Multi-App Tiling Indicator in Center
+            // Multi-App Tiling Indicator & Live Mini Music Player in Center
             if state.isMultitaskingActive {
                 HStack(spacing: 8) {
-                    HStack(spacing: -4) {
-                        ForEach(state.tiledApps) { tiledApp in
-                            GoogleAppIconView(appId: tiledApp.id, size: 16)
-                                .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
+                    HStack(spacing: 8) {
+                        HStack(spacing: -4) {
+                            ForEach(state.tiledApps) { tiledApp in
+                                GoogleAppIconView(appId: tiledApp.id, size: 16)
+                                    .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
+                            }
                         }
-                    }
-                    
-                    Text("\(state.tiledApps.count) Apps Tiled")
-                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(Color(hex: "1A73E8"))
-                    
-                    Button(action: { state.cycleTiledApps(clockwise: true) }) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "arrow.2.squarepath")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("Cycle")
-                                .font(.system(size: 10, weight: .medium))
+                        
+                        Text("\(state.tiledApps.count) Apps Tiled")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color(hex: "1A73E8"))
+                        
+                        Button(action: { state.cycleTiledApps(clockwise: true) }) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.2.squarepath")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("Cycle")
+                                    .font(.system(size: 10, weight: .medium))
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.primary.opacity(0.06)))
                         }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+                        .buttonStyle(.plain)
+                        .help("Cycle pane positions (Cmd + Shift + ])")
                     }
-                    .buttonStyle(.plain)
-                    .help("Cycle pane positions (Cmd + Shift + ])")
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color(hex: "1A73E8").opacity(0.08)))
+                    .overlay(Capsule().stroke(Color(hex: "1A73E8").opacity(0.25), lineWidth: 1))
+                    
+                    TopBarMiniMusicPlayerView()
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(Color(hex: "1A73E8").opacity(0.08)))
-                .overlay(Capsule().stroke(Color(hex: "1A73E8").opacity(0.25), lineWidth: 1))
             } else {
-                HStack(spacing: 7) {
-                    GoogleAppIconView(appId: displayApp.id, size: 16)
-                        .id("icon_\(displayApp.id)")
-                    
-                    Text(displayApp.name)
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.primary)
-                        .id("title_\(displayApp.id)")
-                    
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 9))
-                        .foregroundStyle(Color(hex: "34A853"))
-                }
-                .animation(.easeInOut(duration: 0.2), value: displayApp.id)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(Color.primary.opacity(0.04)))
+                TopBarMiniMusicPlayerView()
             }
             
             Spacer()

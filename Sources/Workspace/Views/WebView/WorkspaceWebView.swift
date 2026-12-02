@@ -51,7 +51,7 @@ public struct WorkspaceWebView: View {
                             .foregroundStyle(.secondary)
                         Text("You're offline")
                             .font(.system(size: 18, weight: .bold, design: .rounded))
-                        Text("Open a document or presentation from Google Docs or Slides' offline view, or retry when connected.")
+                        Text("Open a document, spreadsheet, or presentation from Google Docs, Sheets, or Slides' offline view, or retry when connected.")
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -518,21 +518,38 @@ public struct WebKitRepresentable: NSViewRepresentable {
                         display: none !important;
                     }
 
-                    /* Map standard web emoji fonts to native macOS Apple Color Emoji */
+                    /* Map standard & alias web emoji fonts to native macOS Apple Color Emoji restricted strictly to emoji Unicode blocks */
+                    @font-face {
+                        font-family: "WorkspaceAppleEmoji";
+                        src: local("Apple Color Emoji");
+                        unicode-range: U+200D, U+203C, U+2049, U+20E3, U+2139, U+2194-2199, U+21A9-21AA, U+231A-231B, U+2328, U+23CF, U+23E9-23F3, U+23F8-23FA, U+24C2, U+25AA-25AB, U+25B6, U+25C0, U+25FB-25FE, U+2600-27BF, U+2934-2935, U+2B05-2B07, U+2B1B-2B1C, U+2B50, U+2B55, U+3030, U+303D, U+3297, U+3299, U+FE0E-FE0F, U+1F000-1FAFF;
+                    }
                     @font-face {
                         font-family: "Noto Color Emoji";
                         src: local("Apple Color Emoji");
+                        unicode-range: U+200D, U+203C, U+2049, U+20E3, U+2139, U+2194-2199, U+21A9-21AA, U+231A-231B, U+2328, U+23CF, U+23E9-23F3, U+23F8-23FA, U+24C2, U+25AA-25AB, U+25B6, U+25C0, U+25FB-25FE, U+2600-27BF, U+2934-2935, U+2B05-2B07, U+2B1B-2B1C, U+2B50, U+2B55, U+3030, U+303D, U+3297, U+3299, U+FE0E-FE0F, U+1F000-1FAFF;
                     }
                     @font-face {
                         font-family: "Google Color Emoji";
                         src: local("Apple Color Emoji");
+                        unicode-range: U+200D, U+203C, U+2049, U+20E3, U+2139, U+2194-2199, U+21A9-21AA, U+231A-231B, U+2328, U+23CF, U+23E9-23F3, U+23F8-23FA, U+24C2, U+25AA-25AB, U+25B6, U+25C0, U+25FB-25FE, U+2600-27BF, U+2934-2935, U+2B05-2B07, U+2B1B-2B1C, U+2B50, U+2B55, U+3030, U+303D, U+3297, U+3299, U+FE0E-FE0F, U+1F000-1FAFF;
                     }
                     @font-face {
                         font-family: "Segoe UI Emoji";
                         src: local("Apple Color Emoji");
+                        unicode-range: U+200D, U+203C, U+2049, U+20E3, U+2139, U+2194-2199, U+21A9-21AA, U+231A-231B, U+2328, U+23CF, U+23E9-23F3, U+23F8-23FA, U+24C2, U+25AA-25AB, U+25B6, U+25C0, U+25FB-25FE, U+2600-27BF, U+2934-2935, U+2B05-2B07, U+2B1B-2B1C, U+2B50, U+2B55, U+3030, U+303D, U+3297, U+3299, U+FE0E-FE0F, U+1F000-1FAFF;
+                    }
+                    @font-face {
+                        font-family: "Noto Emoji";
+                        src: local("Apple Color Emoji");
+                        unicode-range: U+200D, U+203C, U+2049, U+20E3, U+2139, U+2194-2199, U+21A9-21AA, U+231A-231B, U+2328, U+23CF, U+23E9-23F3, U+23F8-23FA, U+24C2, U+25AA-25AB, U+25B6, U+25C0, U+25FB-25FE, U+2600-27BF, U+2934-2935, U+2B05-2B07, U+2B1B-2B1C, U+2B50, U+2B55, U+3030, U+303D, U+3297, U+3299, U+FE0E-FE0F, U+1F000-1FAFF;
                     }
 
-                    /* Force native macOS Apple Color Emoji for emoji pickers, tab icons, and category selectors */
+                    :root {
+                        --ae-emojipicker-emoji-font-family: "WorkspaceAppleEmoji", -apple-system, BlinkMacSystemFont, sans-serif !important;
+                    }
+
+                    /* Use unicode-range-scoped WorkspaceAppleEmoji first so emojis render natively while Latin text, digits, and spaces use sans-serif */
                     [role="tab"],
                     [role="menu"],
                     [role="menuitem"],
@@ -549,7 +566,7 @@ public struct WebKitRepresentable: NSViewRepresentable {
                     .emoji,
                     .punch-emoji,
                     [data-emoji] {
-                        font-family: "Apple Color Emoji", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+                        font-family: "WorkspaceAppleEmoji", "Google Sans", Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
                     }
 
                     /* Ensure background offscreen extension communication frame is never visible */
@@ -566,6 +583,15 @@ public struct WebKitRepresentable: NSViewRepresentable {
                     target.appendChild(style);
                 };
                 injectCustomStyle();
+
+                const keepStyleLast = () => {
+                    const existing = document.getElementById('workspace-custom-styles');
+                    if (existing && document.head && document.head.lastElementChild !== existing) {
+                        document.head.appendChild(existing);
+                    }
+                };
+                document.addEventListener('DOMContentLoaded', keepStyleLast, { once: true });
+                window.addEventListener('load', keepStyleLast, { once: true });
                 
                 // (OfflineSuite bridge handles offline flags and localStorage seeding)
 
@@ -719,6 +745,7 @@ public struct WebKitRepresentable: NSViewRepresentable {
         private var observers: [NSKeyValueObservation] = []
         private weak var observedWebView: WKWebView? = nil
         private var lastRejectionRecoveryAt: Date? = nil
+        private var lastAttemptedMainFrameURL: URL? = nil
         var lastDispatchedOverrideUrl: URL? = nil
         weak var initialLoadWebView: WKWebView? = nil
         
@@ -819,13 +846,16 @@ public struct WebKitRepresentable: NSViewRepresentable {
         
         @MainActor
         public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            lastAttemptedMainFrameURL = nil
             if let url = webView.url {
                 let urlStr = url.absoluteString
                 if parent.currentUrlString != urlStr {
                     parent.currentUrlString = urlStr
                 }
                 AppState.shared.notifyUrlChanged(sourceAppId: parent.app.id, newUrlString: urlStr)
-                OfflineHTMLCacheService.shared.saveFromWebView(webView, url: url)
+                if !OfflineManager.shared.isOffline {
+                    OfflineHTMLCacheService.shared.saveFromWebView(webView, url: url)
+                }
             }
             if parent.isLoading {
                 parent.isLoading = false
@@ -863,8 +893,10 @@ public struct WebKitRepresentable: NSViewRepresentable {
                nsError.code == NSURLErrorTimedOut ||
                OfflineManager.shared.isOffline {
                 
-                let targetURL = webView.url ?? parent.app.url
-                let isDocUrl = targetURL.absoluteString.contains("/d/")
+                let failingURL = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
+                    ?? (nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String).flatMap(URL.init(string:))
+                let targetURL = failingURL ?? lastAttemptedMainFrameURL ?? webView.url ?? parent.app.url
+                let isDocUrl = targetURL.path.contains("/d/")
                 
                 // First check if we have disk-cached HTML for this URL or App
                 if let cached = OfflineHTMLCacheService.shared.cachedHTML(for: targetURL) {
@@ -873,12 +905,15 @@ public struct WebKitRepresentable: NSViewRepresentable {
                     parent.isLoading = false
                     parent.isOfflineError = false
                     return
-                } else if !isDocUrl, let (appCachedHtml, _) = OfflineHTMLCacheService.shared.cachedHTML(forAppId: parent.app.id) {
-                    print("[OfflineHTMLCache] Loading app cached HTML for \(parent.app.id)")
-                    webView.loadHTMLString(appCachedHtml, baseURL: targetURL)
-                    parent.isLoading = false
-                    parent.isOfflineError = false
-                    return
+                } else if !isDocUrl {
+                    let fallbackAppId = AppState.shared.app(for: targetURL.absoluteString)?.id ?? parent.app.id
+                    if let (appCachedHtml, _) = OfflineHTMLCacheService.shared.cachedHTML(forAppId: fallbackAppId) {
+                        print("[OfflineHTMLCache] Loading app cached HTML for \(fallbackAppId)")
+                        webView.loadHTMLString(appCachedHtml, baseURL: targetURL)
+                        parent.isLoading = false
+                        parent.isOfflineError = false
+                        return
+                    }
                 }
                 
                 // For document URLs, try loading with cache-first policy
@@ -935,6 +970,7 @@ public struct WebKitRepresentable: NSViewRepresentable {
             
             let isMainFrame = navigationAction.targetFrame == nil || navigationAction.targetFrame?.isMainFrame == true
             if isMainFrame, let targetURL = navigationAction.request.url {
+                lastAttemptedMainFrameURL = targetURL
                 let host = (targetURL.host ?? "").lowercased()
                 let path = targetURL.path
                 

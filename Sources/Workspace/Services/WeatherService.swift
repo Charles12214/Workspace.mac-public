@@ -27,6 +27,21 @@ public enum TemperatureUnit: String, CaseIterable, Identifiable, Codable, Sendab
     }
 }
 
+// MARK: - Top Bar Mini Widget Clock Display Mode
+public enum MiniWidgetClockDisplay: String, CaseIterable, Identifiable, Codable, Sendable {
+    case time = "time"
+    case date = "date"
+    
+    public var id: String { rawValue }
+    
+    public var displayName: String {
+        switch self {
+        case .time: return "Time"
+        case .date: return "Date"
+        }
+    }
+}
+
 // MARK: - Hourly Forecast Item
 public struct HourlyForecastItem: Identifiable, Sendable {
     public let id = UUID()
@@ -129,6 +144,7 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
     private let kShowTimeKey = "Workspace_ShowTime"
     private let kIs24HourTimeKey = "Workspace_Is24HourTime"
     private let kTemperatureUnitKey = "Workspace_TemperatureUnit"
+    private let kMiniClockDisplayKey = "Workspace_MiniWidgetClockDisplay"
     
     @Published public var isWeatherEnabled: Bool {
         didSet {
@@ -158,6 +174,12 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
         didSet {
             UserDefaults.standard.set(temperatureUnit.rawValue, forKey: kTemperatureUnitKey)
             fetchWeather()
+        }
+    }
+    
+    @Published public var miniClockDisplay: MiniWidgetClockDisplay {
+        didSet {
+            UserDefaults.standard.set(miniClockDisplay.rawValue, forKey: kMiniClockDisplayKey)
         }
     }
     
@@ -223,6 +245,13 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
             self.temperatureUnit = unit
         } else {
             self.temperatureUnit = .celsius
+        }
+        
+        if let rawClockDisplay = UserDefaults.standard.string(forKey: kMiniClockDisplayKey),
+           let clockDisplay = MiniWidgetClockDisplay(rawValue: rawClockDisplay) {
+            self.miniClockDisplay = clockDisplay
+        } else {
+            self.miniClockDisplay = .time
         }
         
         super.init()

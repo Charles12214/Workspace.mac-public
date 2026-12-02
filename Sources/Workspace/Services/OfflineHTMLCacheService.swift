@@ -15,6 +15,8 @@ public final class OfflineHTMLCacheService {
     
     // In-memory index of cached URLs: URL string -> local filename
     private var manifest: [String: String] = [:]
+    private var inFlightFiles: Set<String> = []
+    private var lastSavedAt: [String: Date] = [:]
     
     private init() {
         let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -53,57 +55,165 @@ public final class OfflineHTMLCacheService {
     }
     
     private func filename(for url: URL) -> String {
-        let str = url.absoluteString
+        let path = url.path.lowercased()
+        let host = (url.host ?? "").lowercased()
         
-        if str.contains("/document/u/0") || str.hasSuffix("/document/") {
-            return "docs_home.html"
-        } else if str.contains("/spreadsheets/u/0") || str.hasSuffix("/spreadsheets/") {
-            return "sheets_home.html"
-        } else if str.contains("/presentation/u/0") || str.hasSuffix("/presentation/") {
-            return "slides_home.html"
-        } else if str.contains("/drive/u/0") || str.contains("/drive/") {
-            return "drive_home.html"
-        } else if str.contains("/keep/u/0") || str.contains("/keep/") {
-            return "keep_home.html"
-        }
-        
-        // Document specific pattern: /document/d/<id>/
-        if let match = str.range(of: #"/document/d/([a-zA-Z0-9_-]+)"#, options: .regularExpression) {
-            let docId = String(str[match]).replacingOccurrences(of: "/document/d/", with: "")
+        // Check document-specific /d/<id> URLs first so they never alias to homescreen caches.
+        if let docId = firstRegexCapture(pattern: #"/document/(?:u/\d+/)?d/([a-zA-Z0-9_-]+)"#, in: url.path) {
             return "doc_\(docId).html"
         }
-        if let match = str.range(of: #"/spreadsheets/d/([a-zA-Z0-9_-]+)"#, options: .regularExpression) {
-            let sheetId = String(str[match]).replacingOccurrences(of: "/spreadsheets/d/", with: "")
+        if let sheetId = firstRegexCapture(pattern: #"/spreadsheets/(?:u/\d+/)?d/([a-zA-Z0-9_-]+)"#, in: url.path) {
             return "sheet_\(sheetId).html"
         }
-        if let match = str.range(of: #"/presentation/d/([a-zA-Z0-9_-]+)"#, options: .regularExpression) {
-            let slideId = String(str[match]).replacingOccurrences(of: "/presentation/d/", with: "")
+        if let slideId = firstRegexCapture(pattern: #"/presentation/(?:u/\d+/)?d/([a-zA-Z0-9_-]+)"#, in: url.path) {
             return "slide_\(slideId).html"
         }
         
+        // Homescreen & top-level Workspace app shells (query-string independent).
+        if path == "/document" || path == "/document/" || path.hasPrefix("/document/u/") {
+            return "docs_home.html"
+        } else if path == "/spreadsheets" || path == "/spreadsheets/" || path.hasPrefix("/spreadsheets/u/") {
+            return "sheets_home.html"
+        } else if path == "/presentation" || path == "/presentation/" || path.hasPrefix("/presentation/u/") {
+            return "slides_home.html"
+        } else if path == "/drive" || path.hasPrefix("/drive/") {
+            return "drive_home.html"
+        } else if host.contains("keep.google.com") {
+            return "keep_home.html"
+        }
+        
         // Generic fallback hash
-        let hash = abs(str.hashValue)
+        let hash = abs(url.absoluteString.hashValue)
         return "page_\(hash).html"
     }
     
-    /// Asynchronously captures and saves the full rendered HTML of the webView
+    private func firstRegexCapture(pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              match.numberOfRanges > 1,
+              let range = Range(match.range(at: 1), in: text) else {
+            return nil
+        }
+        return String(text[range])
+    }
+    
+    /// Captures the pristine pre-execution server HTML for offline playback so Sheets/Docs/Slides
+    /// re-initialize cleanly offline without duplicated script tags or stripped DOM element IDs.
     public func saveFromWebView(_ webView: WKWebView, url: URL) {
-        // Skip auth/login pages and about:blank
         let urlStr = url.absoluteString
-        guard !urlStr.isEmpty,
-              !urlStr.contains("accounts.google.com"),
+        guard !OfflineManager.shared.isOffline,
+              !urlStr.isEmpty,
+              !WebKitRepresentable.isGoogleAuthURL(url),
               !urlStr.contains("about:blank"),
               !urlStr.contains("google.com/url") else {
             return
         }
         
-        webView.evaluateJavaScript("document.documentElement ? document.documentElement.outerHTML : ''") { [weak self] result, error in
-            guard let self = self, let html = result as? String, html.count > 200 else { return }
+        let fileName = filename(for: url)
+        guard !inFlightFiles.contains(fileName) else { return }
+        if let prev = lastSavedAt[fileName], Date().timeIntervalSince(prev) < 12.0 {
+            return
+        }
+        inFlightFiles.insert(fileName)
+        
+        Task { @MainActor [weak self, weak webView] in
+            guard let self = self else { return }
+            defer { self.inFlightFiles.remove(fileName) }
+            guard let webView = webView else { return }
             
-            Task { @MainActor in
+            // Prefer authenticated in-page same-origin fetch so WKWebView sends exact live cookies without cross-domain pollution
+            let inPageScript = """
+            const resp = await fetch(window.location.href, { credentials: 'same-origin', cache: 'no-store' });
+            if (!resp.ok) return null;
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            if (!ct.includes('text/html')) return null;
+            return await resp.text();
+            """
+            if let fetched = try? await webView.callAsyncJavaScript(
+                inPageScript,
+                arguments: [:],
+                in: nil,
+                contentWorld: .page
+            ) as? String,
+               self.isValidPristineHTML(fetched, fileName: fileName) {
+                self.saveHTML(fetched, for: url)
+                self.lastSavedAt[fileName] = Date()
+                return
+            }
+            
+            let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
+            let cookieStorage = HTTPCookieStorage()
+            for cookie in cookies {
+                cookieStorage.setCookie(cookie)
+            }
+            let sessionConfig = URLSessionConfiguration.ephemeral
+            sessionConfig.httpCookieStorage = cookieStorage
+            sessionConfig.httpShouldSetCookies = true
+            sessionConfig.httpCookieAcceptPolicy = .always
+            sessionConfig.timeoutIntervalForRequest = 15
+            let session = URLSession(configuration: sessionConfig)
+            
+            var request = URLRequest(url: url)
+            let matchingCookies = cookieStorage.cookies(for: url) ?? []
+            for (header, val) in HTTPCookie.requestHeaderFields(with: matchingCookies) {
+                request.setValue(val, forHTTPHeaderField: header)
+            }
+            request.setValue(WebKitRepresentable.chromeWorkspaceUserAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+            
+            do {
+                let (data, response) = try await session.data(for: request)
+                if let httpResponse = response as? HTTPURLResponse {
+                    if httpResponse.statusCode == 200,
+                       let html = String(data: data, encoding: .utf8) {
+                        let finalIsAuth = httpResponse.url.map { WebKitRepresentable.isGoogleAuthURL($0) } ?? false
+                        if !finalIsAuth, self.isValidPristineHTML(html, fileName: fileName) {
+                            self.saveHTML(html, for: url)
+                            self.lastSavedAt[fileName] = Date()
+                            return
+                        }
+                        OfflineSuiteEngine.logDebug("[OfflineHTMLCache] Skipped saving \(fileName): failed pristine validation (auth=\(finalIsAuth), len=\(html.count))")
+                    } else {
+                        OfflineSuiteEngine.logDebug("[OfflineHTMLCache] HTTP \(httpResponse.statusCode) while fetching \(fileName)")
+                    }
+                }
+            } catch {
+                OfflineSuiteEngine.logDebug("[OfflineHTMLCache] URLSession fetch error for \(fileName): \(error.localizedDescription)")
+            }
+            
+            // Never overwrite a Sheet shell with mutated post-execution DOM (strips id="ogb_ss" & duplicates m=core)
+            guard !fileName.hasPrefix("sheet_"), !self.hasCachedHTML(for: url) else {
+                return
+            }
+            if let result = try? await webView.evaluateJavaScript("document.documentElement ? document.documentElement.outerHTML : ''"),
+               let html = result as? String,
+               html.count > 200 {
                 self.saveHTML(html, for: url)
+                self.lastSavedAt[fileName] = Date()
             }
         }
+    }
+    
+    /// Validates that captured HTML is a complete, non-signin, pre-execution shell.
+    private func isValidPristineHTML(_ html: String, fileName: String) -> Bool {
+        guard html.count > 1000 else { return false }
+        let lower = html.lowercased()
+        guard (lower.contains("<html") || lower.contains("<!doctype html")),
+              !lower.contains("accounts.google.com/v3/signin"),
+              !lower.contains("id=\"workspace-custom-styles\"") else {
+            return false
+        }
+        return true
+    }
+
+    /// Patches legacy cached HTML snapshots where post-execution DOM stripped `id="ogb_ss"` before saving.
+    private func sanitizeHTMLForOfflineReload(_ html: String) -> String {
+        let bareOgbSnippet = "const l = document.getElementById('ogb_ss');l.onload = ()=> {l.media = 'all'};if (l.sheet)l.media = 'all';l.removeAttribute('id');"
+        let guardedOgbSnippet = "const l = document.getElementById('ogb_ss');if(l){l.onload = ()=> {l.media = 'all'};if (l.sheet)l.media = 'all';l.removeAttribute('id');}"
+        if html.contains(bareOgbSnippet) {
+            return html.replacingOccurrences(of: bareOgbSnippet, with: guardedOgbSnippet)
+        }
+        return html
     }
     
     /// Saves raw HTML string for a URL to disk
@@ -117,9 +227,9 @@ public final class OfflineHTMLCacheService {
             let key = cacheKey(for: url)
             manifest[key] = name
             saveManifest()
-            print("[OfflineHTMLCache] Successfully cached \(name) (\(html.count) bytes) for \(url.absoluteString)")
+            OfflineSuiteEngine.logDebug("[OfflineHTMLCache] Saved \(name) (\(html.count) bytes) for \(url.absoluteString)")
         } catch {
-            print("[OfflineHTMLCache] Failed to save HTML cache: \(error)")
+            OfflineSuiteEngine.logDebug("[OfflineHTMLCache] Failed to save \(name): \(error)")
         }
     }
     
@@ -139,7 +249,7 @@ public final class OfflineHTMLCacheService {
               !content.isEmpty else {
             return nil
         }
-        return content
+        return sanitizeHTMLForOfflineReload(content)
     }
     
     /// Retrieves cached HTML for an app by ID (e.g. "docs", "sheets", "slides", "drive")
@@ -166,7 +276,7 @@ public final class OfflineHTMLCacheService {
         if fileManager.fileExists(atPath: fileURL.path),
            let content = try? String(contentsOf: fileURL, encoding: .utf8),
            let url = URL(string: urlStr) {
-            return (content, url)
+            return (sanitizeHTMLForOfflineReload(content), url)
         }
         
         return nil

@@ -21,6 +21,14 @@ struct WorkspaceApp: App {
                 .keyboardShortcut(",", modifiers: [.command])
                 .disabled(!state.hasCompletedSetup)
             }
+            CommandGroup(after: .appSettings) {
+                Divider()
+                Button("Lock Workspace") {
+                    state.lockApp()
+                }
+                .keyboardShortcut("l", modifiers: [.control, .command])
+                .disabled(!state.hasCompletedSetup || !state.isTouchIDLockEnabled || state.isAppLocked)
+            }
             CommandGroup(replacing: .newItem) {
                 Button("New Google Doc") {
                     if let app = state.apps.first(where: { $0.id == "docs" }) {
@@ -121,8 +129,39 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         
+        // Start Microsoft Office -> Google Workspace keybind translator (active when toggled on)
+        OGKeybindsManager.shared.start()
+        
         // Eagerly prewarm and cache Google Workspace offline shells
         OfflineCacheService.shared.prewarmOfflineCache()
+        
+        // Start observing system / Apple Music / Spotify Now Playing state for the top-bar mini player
+        _ = NowPlayingService.shared
+        
+        // Lock Workspace automatically when Mac sleeps, display sleeps, or screen locks
+        let workspaceNC = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            workspaceNC.addObserver(forName: name, object: nil, queue: .main) { _ in
+                Task { @MainActor in
+                    let st = AppState.shared
+                    if st.isTouchIDLockEnabled && st.lockOnMacSleep {
+                        st.lockApp()
+                    }
+                }
+            }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                let st = AppState.shared
+                if st.isTouchIDLockEnabled && st.lockOnMacSleep {
+                    st.lockApp()
+                }
+            }
+        }
     }
     
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

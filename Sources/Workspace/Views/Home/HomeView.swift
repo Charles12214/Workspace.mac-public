@@ -85,7 +85,18 @@ public struct HomeView: View {
                 .ignoresSafeArea()
             
             if state.isWeatherAtmosphereEnabled {
-                HomeWeatherAtmosphereView(mode: state.weatherAtmosphereMode)
+                HomeWeatherAtmosphereView(
+                    mode: state.weatherAtmosphereMode,
+                    timeOfDayMode: state.weatherTimeOfDayMode
+                )
+            }
+            
+            if state.showHolidayChristmasTree && HomeChristmasTreeView.isHolidaySeasonActive() {
+                HomeChristmasTreeView(
+                    isWeatherAtmosphereEnabled: state.isWeatherAtmosphereEnabled,
+                    weatherAtmosphereMode: state.weatherAtmosphereMode,
+                    weatherTimeOfDayMode: state.weatherTimeOfDayMode
+                )
             }
             
             ScrollView(.vertical, showsIndicators: true) {

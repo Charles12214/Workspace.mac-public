@@ -69,9 +69,9 @@ cat <<EOF > "${CONTENTS_DIR}/Info.plist"
     <key>CFBundleIdentifier</key>
     <string>com.workspacemac.app</string>
     <key>CFBundleVersion</key>
-    <string>1.3.1.1</string>
+    <string>1.3.2</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.1.1</string>
+    <string>1.3.2</string>
     <key>CFBundleExecutable</key>
     <string>Workspace.mac</string>
     <key>CFBundleIconFile</key>
@@ -92,6 +92,8 @@ cat <<EOF > "${CONTENTS_DIR}/Info.plist"
     <string>Workspace requires microphone access for Google Meet and voice notes.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Workspace uses your location locally to fetch weather conditions for the ambient widget. Coordinates are encrypted on-device.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Workspace.mac connects to Apple Music or Spotify to display the current song and control playback from the top bar.</string>
 </dict>
 </plist>
 EOF

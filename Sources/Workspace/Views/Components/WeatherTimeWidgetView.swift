@@ -15,11 +15,17 @@ public struct WeatherTimeWidgetView: View {
                 showingPopover.toggle()
             }) {
                 HStack(spacing: 6) {
-                    // Local Time
+                    // Local Time or Date (Quick-Glance)
                     if service.isTimeEnabled {
-                        Text(service.currentTimeString)
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.primary)
+                        if service.miniClockDisplay == .date {
+                            Text(service.currentDateString)
+                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.primary)
+                        } else {
+                            Text(service.currentTimeString)
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.primary)
+                        }
                     }
                     
                     // Separator dot if both visible
@@ -68,7 +74,7 @@ public struct WeatherTimeWidgetView: View {
             .popover(isPresented: $showingPopover, arrowEdge: .bottom) {
                 weatherDetailPopover
             }
-            .help("Local Time & Weather")
+            .help("Local Time, Date & Weather")
         }
     }
     
@@ -218,6 +224,26 @@ public struct WeatherTimeWidgetView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 80)
+            }
+            
+            if service.isTimeEnabled {
+                Divider().opacity(0.25)
+                
+                HStack {
+                    Text("Top Bar")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    
+                    Spacer()
+                    
+                    Picker("", selection: $service.miniClockDisplay) {
+                        ForEach(MiniWidgetClockDisplay.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 136)
+                }
             }
         }
         .padding(16)

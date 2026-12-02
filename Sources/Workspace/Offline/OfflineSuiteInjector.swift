@@ -12,35 +12,40 @@ public struct OfflineSuiteInjector {
     
     /// Returns the bundled JavaScript source for OfflineSuiteBridge.js
     public static var bridgeScriptSource: String {
-        cachedBridgeScriptSource
+        loadedBridge.source
     }
     
-    private static let cachedBridgeScriptSource: String = {
+    /// True when the full OfflineSuiteBridge.js could not be located and the minimal fallback is running.
+    public static var isUsingFallbackScript: Bool {
+        loadedBridge.isFallback
+    }
+    
+    private static let loadedBridge: (source: String, isFallback: Bool) = {
         // Priority 1: Bundle Resources subdirectory
         if let bundleUrl = Bundle.main.url(
             forResource: "OfflineSuiteBridge",
             withExtension: "js",
             subdirectory: "Extensions/OfflineSuite"
-        ), let code = try? String(contentsOf: bundleUrl), !code.isEmpty {
-            return code
+        ), let code = try? String(contentsOf: bundleUrl, encoding: .utf8), !code.isEmpty {
+            return (code, false)
         }
         
         // Priority 2: Direct resource URL path
         if let resUrl = Bundle.main.resourceURL?
             .appendingPathComponent("Extensions/OfflineSuite/OfflineSuiteBridge.js"),
-           let code = try? String(contentsOf: resUrl), !code.isEmpty {
-            return code
+           let code = try? String(contentsOf: resUrl, encoding: .utf8), !code.isEmpty {
+            return (code, false)
         }
         
         // Priority 3: Working directory (development builds)
         let localPath = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("Extensions/OfflineSuite/OfflineSuiteBridge.js")
-        if let code = try? String(contentsOf: localPath), !code.isEmpty {
-            return code
+        if let code = try? String(contentsOf: localPath, encoding: .utf8), !code.isEmpty {
+            return (code, false)
         }
         
         // Priority 4: Minimal inline fallback — sets extension flags only
-        return minimalFallbackScript
+        return (minimalFallbackScript, true)
     }()
     
     /// Constructs a WKUserScript ready to be added to WKUserContentController.
@@ -88,7 +93,7 @@ public struct OfflineSuiteInjector {
         window.chrome.alarms = { create: ()=>{}, clear: (n,cb)=>cb&&setTimeout(cb,0), get: (n,cb)=>cb&&setTimeout(()=>cb(null),0), onAlarm: { addListener: ()=>{} } };
         window.chrome.offscreen = { createDocument: ()=>Promise.resolve(), closeDocument: ()=>Promise.resolve() };
         console.warn('[OfflineSuite] Running minimal fallback — full bridge JS not found in bundle.');
-        try { if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.offlineSuite) { window.webkit.messageHandlers.offlineSuite.postMessage({ action: 'bridgeReady', version: '1.111.1-fallback', extensionId: 'ghbmnnjooekpmoecnnnilnnbdlolhkhi' }); } } catch(e) {}
+        try { if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.offlineSuite) { window.webkit.messageHandlers.offlineSuite.postMessage({ action: 'bridgeReady', version: '1.111.1-fallback', bridgeVersion: '1.3.2-fallback', extensionId: 'ghbmnnjooekpmoecnnnilnnbdlolhkhi', isFallback: true }); } } catch(e) {}
     })();
     """
 }
