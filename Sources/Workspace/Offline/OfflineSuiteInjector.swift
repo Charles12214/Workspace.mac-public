@@ -93,7 +93,7 @@ public struct OfflineSuiteInjector {
         window.chrome.alarms = { create: ()=>{}, clear: (n,cb)=>cb&&setTimeout(cb,0), get: (n,cb)=>cb&&setTimeout(()=>cb(null),0), onAlarm: { addListener: ()=>{} } };
         window.chrome.offscreen = { createDocument: ()=>Promise.resolve(), closeDocument: ()=>Promise.resolve() };
         console.warn('[OfflineSuite] Running minimal fallback — full bridge JS not found in bundle.');
-        try { if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.offlineSuite) { window.webkit.messageHandlers.offlineSuite.postMessage({ action: 'bridgeReady', version: '1.111.1-fallback', bridgeVersion: '1.3.2-fallback', extensionId: 'ghbmnnjooekpmoecnnnilnnbdlolhkhi', isFallback: true }); } } catch(e) {}
+        try { if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.offlineSuite) { window.webkit.messageHandlers.offlineSuite.postMessage({ action: 'bridgeReady', version: '1.111.1-fallback', bridgeVersion: '1.3.2.1-fallback', extensionId: 'ghbmnnjooekpmoecnnnilnnbdlolhkhi', isFallback: true }); } } catch(e) {}
     })();
     """
 }

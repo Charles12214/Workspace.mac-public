@@ -20,7 +20,7 @@
   'use strict';
 
   const OFFLINE_SUITE_CONFIG = {
-    BRIDGE_VERSION: '1.3.2-resilient',
+    BRIDGE_VERSION: '1.3.2.1-resilient',
     EXT_ID: 'ghbmnnjooekpmoecnnnilnnbdlolhkhi',
     EXT_VERSION: '1.111.1',
     FEATURES_VERSION: 2,
@@ -36,7 +36,7 @@
     IFRAME_EXCLUDE_PATTERNS: ['taskiframe'],
     SYNC_TASK_WORKER_PATTERNS: ['/offline/synctaskworker.js'],
     SCRIPT_BYPASS_PATTERNS: ['page_embed_script.js', 'chrome-extension://'],
-    IDB: { dbName: 'GoogleDocs', minVersion: 6, usersStore: 'Users' },
+    IDB: { dbName: 'GoogleDocs', minVersion: 6, usersStore: 'Users', blobMetadataStore: 'BlobMetadata' },
     ITEM_SYNC_DEFAULTS: { lastSyncSuccess: true, hasUndeliverableChanges: false },
     KNOWN_REQUEST_TYPES: [1, 2, 3, 4, 5, 6, 10, 12],
     SHEETS_ASSET_CACHE: 'offlineSuite-sheets-assets-v1',
@@ -522,16 +522,91 @@
   runSection('indexedDBSeeding', function() {
     const idbCfg = OFFLINE_SUITE_CONFIG.IDB;
     const origIDBOpen = typeof IDBFactory !== 'undefined' && IDBFactory.prototype && IDBFactory.prototype.open;
+    const sessionBlobUrls = new Set();
+
+    try {
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const origCreateObjectURL = URL.createObjectURL.bind(URL);
+        URL.createObjectURL = function() {
+          const result = origCreateObjectURL.apply(URL, arguments);
+          try {
+            if (typeof result === 'string' && result.startsWith('blob:')) {
+              sessionBlobUrls.add(result);
+            }
+          } catch(e) {}
+          return result;
+        };
+      }
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        const origRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+        URL.revokeObjectURL = function(url) {
+          try {
+            if (typeof url === 'string') {
+              sessionBlobUrls.delete(url);
+            }
+          } catch(e) {}
+          return origRevokeObjectURL.apply(URL, arguments);
+        };
+      }
+    } catch(e) {}
+
+    function isDeadPersistedBlobRecord(row) {
+      if (!row || typeof row !== 'object' || typeof row.u !== 'string') return false;
+      const isDeadUri = (row.u.startsWith('blob:') && !sessionBlobUrls.has(row.u)) || row.u.startsWith('filesystem:');
+      if (!isDeadUri) return false;
+      return row.s === 'saved' || (typeof row.c === 'string' && row.c.startsWith('s-blob-'));
+    }
+
+    function pruneStaleBlobMetadataOnDB(db, done) {
+      let finished = false;
+      const finish = function() {
+        if (finished) return;
+        finished = true;
+        if (done) done();
+      };
+      try {
+        if (!db || !db.objectStoreNames || !db.objectStoreNames.contains(idbCfg.blobMetadataStore)) {
+          finish();
+          return;
+        }
+        const tx = db.transaction([idbCfg.blobMetadataStore], 'readwrite');
+        const store = tx.objectStore(idbCfg.blobMetadataStore);
+        let prunedCount = 0;
+        const cursorReq = store.openCursor();
+        cursorReq.onsuccess = function(ev) {
+          try {
+            const cursor = ev && ev.target ? ev.target.result : cursorReq.result;
+            if (!cursor) return;
+            if (isDeadPersistedBlobRecord(cursor.value)) {
+              cursor.delete();
+              prunedCount += 1;
+            }
+            cursor.continue();
+          } catch(e) {}
+        };
+        cursorReq.onerror = function() {};
+        tx.oncomplete = function() {
+          if (prunedCount > 0) {
+            dbg('Pruned stale BlobMetadata image URLs:', prunedCount);
+          }
+          finish();
+        };
+        tx.onerror = finish;
+        tx.onabort = finish;
+      } catch(e) {
+        finish();
+      }
+    }
 
     function seedUsersStoreOnDB(db, done) {
       try {
         if (!db || !db.objectStoreNames || !db.objectStoreNames.contains(idbCfg.usersStore)) {
-          if (done) done();
+          pruneStaleBlobMetadataOnDB(db, done);
           return;
         }
         const record = getGoogleDocsUserRecord();
         if (!record || !record.id) {
-          if (done) done();
+          pruneStaleBlobMetadataOnDB(db, done);
           return;
         }
         const tx = db.transaction([idbCfg.usersStore], 'readwrite');
@@ -560,13 +635,13 @@
           if (finished) return;
           finished = true;
           health.idbSeeded = true;
-          if (done) done();
+          pruneStaleBlobMetadataOnDB(db, done);
         };
         tx.oncomplete = finish;
         tx.onerror = finish;
         tx.onabort = finish;
       } catch(e) {
-        if (done) done();
+        pruneStaleBlobMetadataOnDB(db, done);
       }
     }
 
